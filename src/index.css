@@ -6,6 +6,16 @@
     --font-serif: "Playfair Display", Georgia, serif;
     --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, monospace;
+    --bg-primary: #070f26;
+    --bg-surface: rgba(12, 23, 56, 0.9);
+    --bg-elevated: #111f48;
+    --accent-color: #f2b705;
+    --accent-contrast: #071029;
+    --accent-soft: rgba(242, 183, 5, 0.14);
+    --border-tint: rgba(147, 197, 253, 0.18);
+    --glow-1: rgba(29, 78, 216, 0.24);
+    --glow-2: rgba(242, 183, 5, 0.08);
+    --glow-3: rgba(30, 58, 138, 0.22);
   }
 
   html {
@@ -40,6 +50,51 @@
     radial-gradient(ellipse 55% 40% at 88% 18%, rgba(217, 155, 4, 0.07), transparent 55%);
 }
 
+/* Adaptive UI mode: dynamically harmonizes backgrounds, surfaces, borders & accents */
+html.adaptive-ui .starry-canvas-dark,
+html.adaptive-ui .starry-canvas-light {
+  background-color: var(--bg-primary);
+  background-image:
+    radial-gradient(ellipse 80% 55% at 15% 12%, var(--glow-1), transparent 60%),
+    radial-gradient(ellipse 60% 45% at 85% 22%, var(--glow-2), transparent 55%),
+    radial-gradient(ellipse 70% 50% at 50% 90%, var(--glow-3), transparent 65%);
+  transition: background-color 320ms ease;
+}
+
+html.adaptive-ui header {
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border-tint) !important;
+  transition: background-color 320ms ease, border-color 320ms ease;
+}
+
+html.adaptive-ui aside,
+html.adaptive-ui main > div > section,
+html.adaptive-ui main > section > div.rounded-2xl {
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border-tint) !important;
+  transition: background-color 320ms ease, border-color 320ms ease;
+}
+
+html.adaptive-ui .adaptive-accent-cta {
+  background-color: var(--accent-color) !important;
+  color: var(--accent-contrast) !important;
+  border-color: var(--accent-color) !important;
+  transition: background-color 260ms ease, color 260ms ease;
+}
+
+html.adaptive-ui .adaptive-accent-text {
+  color: var(--accent-color) !important;
+}
+
+html.adaptive-ui .adaptive-accent-bar {
+  background-color: var(--accent-color) !important;
+}
+
+html.adaptive-ui input[type="range"].starry-slider::-webkit-slider-thumb {
+  background: var(--accent-color);
+  border-color: var(--bg-primary);
+}
+
 /* Subtle painter's swirl stroke SVG pattern */
 .brush-texture {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='none' stroke='%2393b4ff' stroke-opacity='0.06' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M12 36c24-14 48 10 72-4s48 12 72-2'/%3E%3Cpath d='M-10 88c30-16 56 14 84-2s52 10 80-4'/%3E%3Cpath d='M18 142c28-12 52 12 78-4s46 10 70-2'/%3E%3Ccircle cx='138' cy='46' r='16' stroke-dasharray='6 8'/%3E%3Ccircle cx='46' cy='116' r='10' stroke-dasharray='4 6'/%3E%3C/g%3E%3C/svg%3E");
@@ -68,6 +123,68 @@ input[type="range"].starry-slider::-webkit-slider-thumb {
 
 input[type="range"].starry-slider::-webkit-slider-thumb:hover {
   transform: scale(1.15);
+}
+
+/* Animated Preview ("live wallpaper") keyframes & layers */
+@keyframes starryGradientDrift {
+  0% {
+    background-position: 0% 25%;
+    opacity: 0.42;
+  }
+  50% {
+    background-position: 100% 75%;
+    opacity: 0.62;
+  }
+  100% {
+    background-position: 20% 90%;
+    opacity: 0.48;
+  }
+}
+
+@keyframes starrySwirlCurrent {
+  0% {
+    transform: translate3d(-3%, -2%, 0) scale(1.06) rotate(-1.5deg);
+  }
+  50% {
+    transform: translate3d(2.5%, 2%, 0) scale(1.12) rotate(1.5deg);
+  }
+  100% {
+    transform: translate3d(-1.5%, 3%, 0) scale(1.08) rotate(-0.5deg);
+  }
+}
+
+@keyframes starryCanvasBreathe {
+  0% {
+    transform: scale(1.01) translate3d(0%, 0%, 0);
+  }
+  50% {
+    transform: scale(1.045) translate3d(-0.8%, -0.6%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(0.7%, 0.5%, 0);
+  }
+}
+
+.animated-stage-gradient {
+  background-image:
+    radial-gradient(circle at 22% 28%, var(--anim-c1, rgba(59, 130, 246, 0.45)), transparent 55%),
+    radial-gradient(circle at 78% 24%, var(--anim-c2, rgba(242, 183, 5, 0.36)), transparent 50%),
+    radial-gradient(circle at 52% 82%, var(--anim-c3, rgba(99, 102, 241, 0.42)), transparent 58%),
+    linear-gradient(125deg, rgba(14, 34, 92, 0.32), rgba(242, 183, 5, 0.14), rgba(29, 78, 216, 0.32));
+  background-size: 220% 220%;
+  animation: starryGradientDrift 14s ease-in-out infinite alternate;
+}
+
+.animated-swirl-pattern {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260' viewBox='0 0 260 260'%3E%3Cg fill='none' stroke='%23fde68a' stroke-opacity='0.26' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M-20 55c38-26 78 22 118-6s82 24 126-4'/%3E%3Cpath d='M10 128c42-28 84 26 126-4s74 22 114-6'/%3E%3Cpath d='M-15 204c44-22 88 22 132-8s76 18 118-4'/%3E%3Cpath d='M84 42c16-14 40-10 48 8s-4 34-22 38-34-8-34-24' stroke='%2393c5fd' stroke-opacity='0.28'/%3E%3Cpath d='M188 158c18-16 42-10 50 10s-6 36-26 38-34-10-32-26' stroke='%23fcd34d' stroke-opacity='0.24'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 260px 260px;
+  animation: starrySwirlCurrent 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.animated-wallpaper-drift {
+  animation: starryCanvasBreathe 16s ease-in-out infinite alternate;
+  will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {

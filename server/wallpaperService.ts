@@ -202,6 +202,35 @@ export async function generateSurpriseIdea(
 }
 
 /**
+ * Crafts a concise, poetic social media caption with relevant hashtags using gemini-4-hydrogen.
+ */
+export async function generateSocialCaption(params: {
+  title: string;
+  prompt: string;
+  stylePreset: StylePresetName;
+  targetWidth: number;
+  targetHeight: number;
+}): Promise<string> {
+  const ai = getGeminiClient();
+  const response = await withRetry(() =>
+    ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Write a captivating, concise social media post caption (under 240 characters including 3-4 hashtags like #StarryWalls #AIWallpaper) for an AI-painted wallpaper titled "${params.title}" in the "${params.stylePreset}" style (${params.targetWidth}x${params.targetHeight}). Scene concept: "${params.prompt}". Keep it poetic, warm, and ready to share on Twitter/X or Instagram. Return only the caption text.`,
+      config: {
+        systemInstruction:
+          "You write tasteful, concise art captions for StarryWalls. Return only the plain caption text without surrounding quotes.",
+      },
+    })
+  );
+
+  const caption = (response.text ?? "").trim().replace(/^["']|["']$/g, "");
+  return (
+    caption ||
+    `"${params.title}" — painted in ${params.stylePreset} (${params.targetWidth}×${params.targetHeight}) with #StarryWalls #AIWallpaper #DigitalArt`
+  );
+}
+
+/**
  * Rewrites a user's short idea into a rich professional image generation prompt
  * using gemini-4-hydrogen, enforcing composition, lighting, palette, safe zones, and "no text, no watermark".
  */

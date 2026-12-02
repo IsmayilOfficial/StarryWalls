@@ -1,4 +1,5 @@
 import {
+  ArtisticFilterMeta,
   DeviceTarget,
   PostProcessSettings,
   StylePresetMeta,
@@ -125,6 +126,30 @@ export const DEVICE_TARGETS: DeviceTarget[] = [
   },
 ];
 
+export const ARTISTIC_FILTERS: ArtisticFilterMeta[] = [
+  { id: "none", label: "Original", cssFilter: "none" },
+  {
+    id: "sepia",
+    label: "Sepia",
+    cssFilter: "sepia(78%) saturate(112%) contrast(104%)",
+  },
+  {
+    id: "grayscale",
+    label: "Grayscale",
+    cssFilter: "grayscale(100%) contrast(108%)",
+  },
+  {
+    id: "high-contrast",
+    label: "High Contrast",
+    cssFilter: "contrast(138%) saturate(118%) brightness(98%)",
+  },
+  {
+    id: "soft-glow",
+    label: "Soft Glow",
+    cssFilter: "brightness(110%) contrast(94%) saturate(124%) blur(0.4px)",
+  },
+];
+
 export const DEFAULT_POST_PROCESS: PostProcessSettings = {
   blurPx: 0,
   dimPercent: 0,
@@ -132,6 +157,12 @@ export const DEFAULT_POST_PROCESS: PostProcessSettings = {
   focalX: 0.5,
   focalY: 0.5,
   showSafeZoneOverlay: true,
+  artisticFilter: "none",
+  impastoPreview: false,
+  impastoIntensity: 65,
+  watermarkEnabled: false,
+  watermarkPosition: "bottom-right",
+  watermarkOpacity: 32,
 };
 
 export const LOCAL_SURPRISE_FALLBACKS: string[] = [

@@ -12,6 +12,7 @@ import {
 import {
   enhanceWallpaperPrompt,
   formatFriendlyGeminiError,
+  generateSocialCaption,
   generateSurpriseIdea,
   generateWallpaper,
 } from "./server/wallpaperService.ts";
@@ -77,6 +78,39 @@ async function startServer() {
       const inspiration = blendInspiration ? await getDailyInspiration() : null;
       const prompt = await generateSurpriseIdea(stylePreset, inspiration);
       res.json({ prompt, inspiration });
+    } catch (err) {
+      const { status, message } = formatFriendlyGeminiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Auto-generated social caption endpoint
+  app.post("/api/social-caption", checkRateLimit, async (req, res) => {
+    const promptCheck = validateAndFilterPrompt(req.body?.prompt);
+    if (!promptCheck.ok || !promptCheck.sanitizedPrompt) {
+      res.status(400).json({ error: promptCheck.error });
+      return;
+    }
+    const dimCheck = validateDimensions(req.body?.targetWidth ?? 1920, req.body?.targetHeight ?? 1080);
+    if (!dimCheck.ok || !dimCheck.width || !dimCheck.height) {
+      res.status(400).json({ error: dimCheck.error });
+      return;
+    }
+    const stylePreset = validateStylePreset(req.body?.stylePreset);
+    const title =
+      typeof req.body?.title === "string" && req.body.title.trim()
+        ? req.body.title.trim().slice(0, 80)
+        : "Starlit Study";
+
+    try {
+      const caption = await generateSocialCaption({
+        title,
+        prompt: promptCheck.sanitizedPrompt,
+        stylePreset,
+        targetWidth: dimCheck.width,
+        targetHeight: dimCheck.height,
+      });
+      res.json({ caption });
     } catch (err) {
       const { status, message } = formatFriendlyGeminiError(err);
       res.status(status).json({ error: message });

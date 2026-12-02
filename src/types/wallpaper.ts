@@ -28,6 +28,26 @@ export interface StylePresetMeta {
   note: string;
 }
 
+export type ArtisticFilterId =
+  | "none"
+  | "sepia"
+  | "grayscale"
+  | "high-contrast"
+  | "soft-glow";
+
+export interface ArtisticFilterMeta {
+  id: ArtisticFilterId;
+  label: string;
+  cssFilter: string;
+}
+
+export type WatermarkPosition =
+  | "top-left"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-right"
+  | "center";
+
 export interface PostProcessSettings {
   blurPx: number; // 0 to 24
   dimPercent: number; // 0 to 70
@@ -35,6 +55,12 @@ export interface PostProcessSettings {
   focalX: number; // 0 to 1
   focalY: number; // 0 to 1
   showSafeZoneOverlay: boolean;
+  artisticFilter: ArtisticFilterId;
+  impastoPreview: boolean;
+  impastoIntensity: number; // 0 to 100
+  watermarkEnabled: boolean;
+  watermarkPosition: WatermarkPosition;
+  watermarkOpacity: number; // 10 to 80
 }
 
 export type ExportFormat = "png" | "jpeg" | "webp";
@@ -65,6 +91,12 @@ export interface WallpaperItem {
   isCurated?: boolean;
   modelUsed?: string;
   inspirationSeed?: string;
+  palette?: string[];
+  tags?: string[];
+  cloudShareId?: string;
+  cloudUrl?: string;
+  cloudSyncedAt?: string;
+  cloudOwnerId?: string;
 }
 
 export interface DailyAutoConfig {
@@ -73,4 +105,39 @@ export interface DailyAutoConfig {
   preferredDeviceId: string;
   lastRunDate: string | null; // YYYY-MM-DD
   blendLiveInspiration: boolean;
+}
+
+export interface StudioSnapshot {
+  prompt: string;
+  stylePreset: StylePresetId;
+  deviceCategory: DeviceCategory;
+  selectedDeviceId: string;
+  customWidth: number;
+  customHeight: number;
+  autoEnhance: boolean;
+  blendInspiration: boolean;
+  highResMode: boolean;
+  postProcess: PostProcessSettings;
+}
+
+export interface StudioHistoryEntry {
+  snapshot: StudioSnapshot;
+  label: string;
+  timestamp: number;
+}
+
+export interface ExportPreset {
+  id: string;
+  name: string;
+  deviceCategory: DeviceCategory;
+  format: ExportFormat;
+  quality: number; // 0.5 to 1.0 (for jpeg/webp)
+  isActiveForCategory?: boolean;
+}
+
+export interface RecentPromptItem {
+  id: string;
+  prompt: string;
+  stylePreset: StylePresetId;
+  timestamp: string;
 }

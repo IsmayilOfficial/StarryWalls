@@ -102,3 +102,43 @@ export async function shareImageBlobToAndroid(blob: Blob, filename: string, titl
   });
   return true;
 }
+
+export function buildDefaultSocialCaption(
+  title: string,
+  stylePreset: string,
+  width: number,
+  height: number
+): string {
+  const styleTag = stylePreset.replace(/[^a-zA-Z0-9]/g, "");
+  return `Painted "${title}" in ${stylePreset} (${width}×${height}) with StarryWalls. Under swirling cobalt skies and golden starlight. #StarryWalls #AIWallpaper #${styleTag} #DigitalArt`;
+}
+
+export async function shareWallpaperViaWebShare(
+  blob: Blob,
+  filename: string,
+  title: string,
+  caption: string
+): Promise<{ shared: boolean; mode: "files" | "text" | "unsupported" }> {
+  if (!canUseNativeImageShare()) {
+    return { shared: false, mode: "unsupported" };
+  }
+
+  const file = new File([blob], filename, { type: blob.type || "image/png" });
+  const supportsFiles =
+    typeof navigator.canShare === "function" && navigator.canShare({ files: [file] });
+
+  if (supportsFiles) {
+    await navigator.share({
+      title: `${title} — StarryWalls`,
+      text: caption,
+      files: [file],
+    });
+    return { shared: true, mode: "files" };
+  }
+
+  await navigator.share({
+    title: `${title} — StarryWalls`,
+    text: caption,
+  });
+  return { shared: true, mode: "text" };
+}

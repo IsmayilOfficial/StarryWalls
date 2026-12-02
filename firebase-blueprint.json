@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "PublicWallpaper": {
+      "title": "PublicWallpaper",
+      "description": "Cloud-synced wallpaper snapshot shared via a permanent public URL.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the creator who synced this wallpaper.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "localWallpaperId": {
+          "type": "string",
+          "description": "Original client gallery item identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title for the shared wallpaper.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Creator prompt used to compose the wallpaper.",
+          "minLength": 1,
+          "maxLength": 900
+        },
+        "enhancedPrompt": {
+          "type": "string",
+          "description": "Expanded studio prompt provenance.",
+          "minLength": 1,
+          "maxLength": 1600
+        },
+        "stylePreset": {
+          "type": "string",
+          "description": "Visual style preset applied.",
+          "enum": [
+            "Van Gogh Swirls",
+            "Impressionist",
+            "Cyberpunk",
+            "Minimal Gradient",
+            "Anime Landscape",
+            "Dark OLED",
+            "Abstract 3D",
+            "Photoreal Nature"
+          ]
+        },
+        "deviceCategory": {
+          "type": "string",
+          "description": "Target device category.",
+          "enum": ["windows", "android", "custom"]
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Target device preset identifier.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "targetWidth": {
+          "type": "number",
+          "description": "Target pixel width (256..7680)."
+        },
+        "targetHeight": {
+          "type": "number",
+          "description": "Target pixel height (256..4320)."
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "description": "Compressed image data URL safe for single-document Firestore storage (< 850KB).",
+          "minLength": 20,
+          "maxLength": 850000,
+          "pattern": "^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$"
+        },
+        "palette": {
+          "type": "array",
+          "description": "Up to 5 extracted hex palette swatches."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when first synced."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "localWallpaperId",
+        "title",
+        "prompt",
+        "enhancedPrompt",
+        "stylePreset",
+        "deviceCategory",
+        "deviceId",
+        "targetWidth",
+        "targetHeight",
+        "imageDataUrl",
+        "palette",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/publicWallpapers/{shareId}": {
+      "schema": {
+        "$ref": "#/entities/PublicWallpaper"
+      },
+      "description": "Publicly readable (by direct shareId lookup) and owner-managed cloud-synced wallpapers."
+    }
+  }
+}

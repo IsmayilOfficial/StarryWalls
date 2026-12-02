@@ -1,60 +1,601 @@
-import { useState } from "react";
-import { Download, Heart, Layers, RefreshCw, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Check,
+  CheckSquare,
+  Cloud,
+  CloudOff,
+  CloudUpload,
+  Copy,
+  Download,
+  ExternalLink,
+  Heart,
+  ImagePlus,
+  Layers,
+  LogOut,
+  Monitor,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Share2,
+  SlidersHorizontal,
+  Smartphone,
+  Square,
+  Tag,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { DEFAULT_POST_PROCESS } from "../constants/presets";
+import {
+  importLocalImageFile,
+  isSupportedImageFile,
+} from "../services/bulkImport";
 import {
   buildSafeFilename,
   exportWallpaperBlob,
   triggerBlobDownload,
 } from "../services/imageProcessor";
-import { DEFAULT_POST_PROCESS } from "../constants/presets";
-import { WallpaperItem } from "../types/wallpaper";
+import {
+  DEFAULT_EXPORT_PRESETS,
+  loadExportPresets,
+  saveExportPresets,
+} from "../services/storage";
+import {
+  DeviceCategory,
+  ExportFormat,
+  ExportPreset,
+  WallpaperItem,
+} from "../types/wallpaper";
+
+export interface CloudSyncUserSummary {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+}
 
 interface GalleryViewProps {
   items: WallpaperItem[];
   activeId: string;
+  cloudUser: CloudSyncUserSummary | null;
+  syncingIds: string[];
+  onCloudSignIn: () => Promise<void>;
+  onCloudSignOut: () => Promise<void>;
+  onCloudSync: (item: WallpaperItem) => Promise<string | null>;
+  onUnsyncCloud: (item: WallpaperItem) => Promise<void>;
+  onOpenPublicLink: (item: WallpaperItem) => void;
   onSelectInStudio: (item: WallpaperItem) => void;
   onToggleFavorite: (id: string) => void;
   onMakeVariation: (item: WallpaperItem) => void;
   onRegenerate: (item: WallpaperItem) => void;
+  onShare: (item: WallpaperItem) => void;
   onDelete: (id: string) => void;
+  onBatchRename: (updates: Array<{ id: string; title: string }>) => Promise<void>;
+  onBatchTag: (updates: Array<{ id: string; tags: string[] }>) => Promise<void>;
+  onBulkImport: (newItems: WallpaperItem[]) => Promise<void>;
 }
 
 type GalleryFilter = "all" | "favorites" | "desktop" | "mobile";
+type RenameMode = "series" | "affix" | "individual";
+type BulkActionTab = "rename" | "tag";
+type TagOpMode = "add" | "remove" | "replace";
+
+const SUGGESTED_STARTER_TAGS = [
+  "nocturne",
+  "cobalt",
+  "oled",
+  "gold-sky",
+  "landscape",
+  "portrait",
+];
+
+function parseTagInput(raw: string): string[] {
+  const parts = raw
+    .split(/[,\s]+/)
+    .map((t) => t.trim().replace(/^#+/, "").toLowerCase().replace(/[^a-z0-9_-]/g, ""))
+    .filter((t) => t.length > 0)
+    .map((t) => t.slice(0, 24));
+  return Array.from(new Set(parts));
+}
 
 export function GalleryView({
   items,
   activeId,
+  cloudUser,
+  syncingIds,
+  onCloudSignIn,
+  onCloudSignOut,
+  onCloudSync,
+  onUnsyncCloud,
+  onOpenPublicLink,
   onSelectInStudio,
   onToggleFavorite,
   onMakeVariation,
   onRegenerate,
+  onShare,
   onDelete,
+  onBatchRename,
+  onBatchTag,
+  onBulkImport,
 }: GalleryViewProps) {
   const [filter, setFilter] = useState<GalleryFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
 
-  const filtered = items.filter((item) => {
-    if (filter === "favorites") return item.favorite;
-    if (filter === "desktop") return item.targetWidth >= item.targetHeight;
-    if (filter === "mobile") return item.targetHeight > item.targetWidth;
-    return true;
-  });
+  // Multi-select & Batch Rename / Tag state
+  const [selectMode, setSelectMode] = useState(false);
+  const [bulkActionTab, setBulkActionTab] = useState<BulkActionTab>("rename");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [renameMode, setRenameMode] = useState<RenameMode>("series");
+  const [seriesBase, setSeriesBase] = useState("Starlit Study");
+  const [prefixText, setPrefixText] = useState("");
+  const [suffixText, setSuffixText] = useState("");
+  const [individualTitles, setIndividualTitles] = useState<Record<string, string>>({});
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [tagOpMode, setTagOpMode] = useState<TagOpMode>("add");
+  const [tagInput, setTagInput] = useState("");
+  const [isTagging, setIsTagging] = useState(false);
+  const [renameFeedback, setRenameFeedback] = useState<string | null>(null);
+
+  // Export Presets state (per-device-category format & compression preferences)
+  const [exportPresetsOpen, setExportPresetsOpen] = useState(false);
+  const [exportPresets, setExportPresets] = useState<ExportPreset[]>(() =>
+    loadExportPresets()
+  );
+  const [newPresetName, setNewPresetName] = useState("");
+  const [newPresetCategory, setNewPresetCategory] = useState<DeviceCategory>("android");
+  const [newPresetFormat, setNewPresetFormat] = useState<ExportFormat>("webp");
+  const [newPresetQuality, setNewPresetQuality] = useState<number>(88);
+
+  // Bulk Import state
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [recentImports, setRecentImports] = useState<WallpaperItem[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    saveExportPresets(exportPresets);
+  }, [exportPresets]);
+
+  function getActivePresetForCategory(category: DeviceCategory): ExportPreset {
+    const activeMatch = exportPresets.find(
+      (p) => p.deviceCategory === category && p.isActiveForCategory
+    );
+    if (activeMatch) return activeMatch;
+    const anyMatch = exportPresets.find((p) => p.deviceCategory === category);
+    if (anyMatch) return anyMatch;
+    return (
+      DEFAULT_EXPORT_PRESETS.find((p) => p.deviceCategory === category) ??
+      DEFAULT_EXPORT_PRESETS[0]
+    );
+  }
+
+  function handleSaveNewExportPreset() {
+    const trimmed = newPresetName.trim();
+    const categoryLabel =
+      newPresetCategory === "windows"
+        ? "Windows"
+        : newPresetCategory === "android"
+          ? "Android"
+          : "Custom";
+    const fmtLabel =
+      newPresetFormat === "jpeg" ? "JPG" : newPresetFormat.toUpperCase();
+    const fallbackName =
+      newPresetFormat === "png"
+        ? `${categoryLabel} Lossless PNG`
+        : `${categoryLabel} ${fmtLabel} ${newPresetQuality}%`;
+
+    const created: ExportPreset = {
+      id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: (trimmed || fallbackName).slice(0, 48),
+      deviceCategory: newPresetCategory,
+      format: newPresetFormat,
+      quality: newPresetFormat === "png" ? 1 : Math.round(newPresetQuality) / 100,
+      isActiveForCategory: true,
+    };
+
+    setExportPresets((prev) => [
+      created,
+      ...prev.map((p) =>
+        p.deviceCategory === created.deviceCategory
+          ? { ...p, isActiveForCategory: false }
+          : p
+      ),
+    ]);
+    setNewPresetName("");
+    setRenameFeedback(
+      `Saved export preset "${created.name}" as active for ${categoryLabel} wallpapers.`
+    );
+  }
+
+  function handleActivatePreset(preset: ExportPreset) {
+    setExportPresets((prev) =>
+      prev.map((p) =>
+        p.deviceCategory === preset.deviceCategory
+          ? { ...p, isActiveForCategory: p.id === preset.id }
+          : p
+      )
+    );
+    const categoryLabel =
+      preset.deviceCategory === "windows"
+        ? "Windows"
+        : preset.deviceCategory === "android"
+          ? "Android"
+          : "Custom";
+    setRenameFeedback(`Active ${categoryLabel} download preset set to "${preset.name}".`);
+  }
+
+  function handleDeletePreset(preset: ExportPreset) {
+    setExportPresets((prev) => {
+      const remaining = prev.filter((p) => p.id !== preset.id);
+      if (remaining.length === 0) return [...DEFAULT_EXPORT_PRESETS];
+      if (preset.isActiveForCategory) {
+        const replacement = remaining.find(
+          (p) => p.deviceCategory === preset.deviceCategory
+        );
+        if (replacement) {
+          return remaining.map((p) =>
+            p.id === replacement.id ? { ...p, isActiveForCategory: true } : p
+          );
+        }
+      }
+      return remaining;
+    });
+  }
+
+  function handleResetDefaultPresets() {
+    setExportPresets([...DEFAULT_EXPORT_PRESETS]);
+    setRenameFeedback("Restored default Export Presets for Windows, Android, and Custom.");
+  }
+
+  const allLibraryTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      for (const tag of item.tags ?? []) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase().replace(/^#/, "");
+    return items.filter((item) => {
+      if (filter === "favorites" && !item.favorite) return false;
+      if (filter === "desktop" && item.targetWidth < item.targetHeight) return false;
+      if (filter === "mobile" && item.targetHeight <= item.targetWidth) return false;
+      if (activeTagFilter && !(item.tags ?? []).includes(activeTagFilter)) {
+        return false;
+      }
+      if (q) {
+        const haystacks = [
+          item.title.toLowerCase(),
+          item.stylePreset.toLowerCase(),
+          item.prompt.toLowerCase(),
+          ...(item.tags ?? []).map((t) => t.toLowerCase()),
+        ];
+        if (!haystacks.some((h) => h.includes(q))) return false;
+      }
+      return true;
+    });
+  }, [items, filter, activeTagFilter, searchQuery]);
+
+  const selectedItems = useMemo(
+    () => items.filter((item) => selectedIds.includes(item.id)),
+    [items, selectedIds]
+  );
+
+  const parsedInputTags = useMemo(() => parseTagInput(tagInput), [tagInput]);
+
+  const selectedExistingTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of selectedItems) {
+      for (const t of item.tags ?? []) set.add(t);
+    }
+    return Array.from(set).sort();
+  }, [selectedItems]);
+
+  const tagPreview = useMemo(() => {
+    return selectedItems.map((item) => {
+      const current = item.tags ?? [];
+      let nextTags = current;
+      if (tagOpMode === "add") {
+        nextTags = Array.from(new Set([...current, ...parsedInputTags]));
+      } else if (tagOpMode === "remove") {
+        nextTags = current.filter((t) => !parsedInputTags.includes(t));
+      } else {
+        nextTags = [...parsedInputTags];
+      }
+      const changed =
+        nextTags.length !== current.length ||
+        nextTags.some((t, idx) => t !== current[idx]);
+      return {
+        id: item.id,
+        title: item.title,
+        oldTags: current,
+        newTags: nextTags,
+        changed,
+      };
+    });
+  }, [selectedItems, tagOpMode, parsedInputTags]);
+
+  const canApplyTags =
+    selectedItems.length > 0 &&
+    (tagOpMode === "replace" || parsedInputTags.length > 0) &&
+    tagPreview.some((entry) => entry.changed);
+
+  // Preview computed titles for each selected item
+  const renamePreview = useMemo(() => {
+    return selectedItems.map((item, idx) => {
+      let nextTitle = item.title;
+      if (renameMode === "series") {
+        const base = seriesBase.trim();
+        if (base) {
+          if (selectedItems.length === 1) {
+            nextTitle = base;
+          } else {
+            const num = String(idx + 1).padStart(2, "0");
+            nextTitle = `${base} ${num}`;
+          }
+        }
+      } else if (renameMode === "affix") {
+        const pre = prefixText.trimStart();
+        const suf = suffixText.trimEnd();
+        nextTitle = `${pre}${item.title}${suf}`.trim();
+      } else {
+        nextTitle = (individualTitles[item.id] ?? item.title).trim();
+      }
+      return {
+        id: item.id,
+        oldTitle: item.title,
+        newTitle: nextTitle.slice(0, 80),
+      };
+    });
+  }, [selectedItems, renameMode, seriesBase, prefixText, suffixText, individualTitles]);
+
+  const canApplyRename =
+    selectedItems.length > 0 &&
+    renamePreview.every((entry) => entry.newTitle.trim().length > 0) &&
+    renamePreview.some((entry) => entry.newTitle !== entry.oldTitle);
+
+  function toggleSelectMode() {
+    setSelectMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setExportPresetsOpen(false);
+        setBulkImportOpen(false);
+      } else {
+        setSelectedIds([]);
+      }
+      setRenameFeedback(null);
+      return next;
+    });
+  }
+
+  function toggleExportPresetsPanel() {
+    setExportPresetsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setSelectMode(false);
+        setSelectedIds([]);
+        setBulkImportOpen(false);
+      }
+      setRenameFeedback(null);
+      return next;
+    });
+  }
+
+  function toggleBulkImportPanel() {
+    setBulkImportOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setSelectMode(false);
+        setSelectedIds([]);
+        setExportPresetsOpen(false);
+      }
+      setRenameFeedback(null);
+      return next;
+    });
+  }
+
+  async function processBulkFiles(fileList: FileList | File[]) {
+    const candidates = Array.from(fileList).filter(isSupportedImageFile);
+    if (candidates.length === 0) {
+      setRenameFeedback(
+        "No supported image files found. Please select PNG, JPG, WebP, GIF, or AVIF files."
+      );
+      return;
+    }
+
+    setIsImporting(true);
+    setImportProgress({ done: 0, total: candidates.length });
+    setRenameFeedback(null);
+
+    const imported: WallpaperItem[] = [];
+    let failedCount = 0;
+
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        const item = await importLocalImageFile(candidates[i], i);
+        imported.push(item);
+      } catch {
+        failedCount += 1;
+      }
+      setImportProgress({ done: i + 1, total: candidates.length });
+    }
+
+    try {
+      if (imported.length > 0) {
+        await onBulkImport(imported);
+        setRecentImports(imported);
+        const failNote =
+          failedCount > 0 ? ` (${failedCount} skipped due to decode error)` : "";
+        setRenameFeedback(
+          `Imported ${imported.length} wallpaper${
+            imported.length === 1 ? "" : "s"
+          } with auto-generated titles, styles, device targets, and 5-color palettes${failNote}.`
+        );
+      } else {
+        setRenameFeedback("Could not decode the selected image files.");
+      }
+    } finally {
+      setIsImporting(false);
+      setImportProgress(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  }
+
+  function toggleItemSelected(item: WallpaperItem) {
+    setRenameFeedback(null);
+    setSelectedIds((prev) => {
+      const exists = prev.includes(item.id);
+      if (exists) {
+        return prev.filter((id) => id !== item.id);
+      }
+      setIndividualTitles((map) =>
+        map[item.id] !== undefined ? map : { ...map, [item.id]: item.title }
+      );
+      return [...prev, item.id];
+    });
+  }
+
+  function handleSelectAllVisible() {
+    setRenameFeedback(null);
+    const visibleIds = filtered.map((i) => i.id);
+    setSelectedIds(visibleIds);
+    setIndividualTitles((prev) => {
+      const next = { ...prev };
+      for (const item of filtered) {
+        if (next[item.id] === undefined) next[item.id] = item.title;
+      }
+      return next;
+    });
+  }
+
+  function handleClearSelection() {
+    setSelectedIds([]);
+    setRenameFeedback(null);
+  }
+
+  async function handleApplyBatchRename() {
+    if (!canApplyRename || isRenaming) return;
+    setIsRenaming(true);
+    setRenameFeedback(null);
+    try {
+      const updates = renamePreview.map((r) => ({ id: r.id, title: r.newTitle }));
+      await onBatchRename(updates);
+      setRenameFeedback(
+        `Updated ${updates.length} wallpaper title${updates.length === 1 ? "" : "s"} in the database.`
+      );
+      setSelectedIds([]);
+      setSelectMode(false);
+    } finally {
+      setIsRenaming(false);
+    }
+  }
+
+  function handleAppendTagToken(tag: string) {
+    const clean = tag.trim().replace(/^#+/, "").toLowerCase();
+    if (!clean) return;
+    const current = parseTagInput(tagInput);
+    if (current.includes(clean)) {
+      setTagInput(current.filter((t) => t !== clean).join(", "));
+    } else {
+      setTagInput([...current, clean].join(", "));
+    }
+  }
+
+  async function handleApplyBatchTag() {
+    if (!canApplyTags || isTagging) return;
+    setIsTagging(true);
+    setRenameFeedback(null);
+    try {
+      const updates = tagPreview.map((entry) => ({
+        id: entry.id,
+        tags: entry.newTags,
+      }));
+      await onBatchTag(updates);
+      setRenameFeedback(
+        `Updated labels on ${updates.length} wallpaper${
+          updates.length === 1 ? "" : "s"
+        } in the database.`
+      );
+      setTagInput("");
+    } finally {
+      setIsTagging(false);
+    }
+  }
 
   async function handleQuickDownload(item: WallpaperItem) {
     setDownloadingId(item.id);
+    const preset = getActivePresetForCategory(item.deviceCategory);
     try {
       const blob = await exportWallpaperBlob(
         item.imageUrl,
         item.targetWidth,
         item.targetHeight,
         DEFAULT_POST_PROCESS,
-        "png"
+        preset.format,
+        preset.quality
       );
       triggerBlobDownload(
         blob,
-        buildSafeFilename(item.title, item.targetWidth, item.targetHeight, "png")
+        buildSafeFilename(item.title, item.targetWidth, item.targetHeight, preset.format)
+      );
+      const fmtLabel = preset.format === "jpeg" ? "JPG" : preset.format.toUpperCase();
+      const qualityNote =
+        preset.format === "png" ? "Lossless" : `${Math.round(preset.quality * 100)}% quality`;
+      setRenameFeedback(
+        `Exported "${item.title}" using "${preset.name}" (${fmtLabel} · ${qualityNote}).`
       );
     } finally {
       setDownloadingId(null);
+    }
+  }
+
+  async function handleCopyCloudLink(item: WallpaperItem) {
+    if (!item.cloudUrl) return;
+    await navigator.clipboard.writeText(item.cloudUrl);
+    setCopiedLinkId(item.id);
+    setRenameFeedback(`Copied permanent public URL for "${item.title}".`);
+    setTimeout(() => {
+      setCopiedLinkId((curr) => (curr === item.id ? null : curr));
+    }, 1800);
+  }
+
+  async function handleCardCloudSync(item: WallpaperItem) {
+    try {
+      const publicUrl = await onCloudSync(item);
+      if (publicUrl) {
+        try {
+          await navigator.clipboard.writeText(publicUrl);
+          setCopiedLinkId(item.id);
+          setTimeout(() => {
+            setCopiedLinkId((curr) => (curr === item.id ? null : curr));
+          }, 2200);
+          setRenameFeedback(
+            `Cloud-synced "${item.title}" and copied its permanent link to your clipboard.`
+          );
+        } catch {
+          setRenameFeedback(`Cloud-synced "${item.title}". Permanent public URL is ready below.`);
+        }
+      }
+    } catch (err) {
+      setRenameFeedback(
+        err instanceof Error ? err.message : "Could not cloud-sync this wallpaper right now."
+      );
     }
   }
 
@@ -66,41 +607,889 @@ export function GalleryView({
             Atelier Gallery
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-blue-200/75">
-            Your generated wallpapers and curated night-sky studies, cached locally for instant remixing.
+            Your generated wallpapers and curated night-sky studies, cached locally and ready for permanent cloud sharing.
           </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
+            {cloudUser ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 font-medium text-blue-900 dark:text-amber-200">
+                  <Cloud className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                  <span>
+                    Cloud Sync connected as{" "}
+                    {cloudUser.displayName || cloudUser.email || "Google Account"}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void onCloudSignOut()}
+                  className="inline-flex items-center gap-1 text-slate-500 dark:text-blue-200/70 hover:text-slate-900 dark:hover:text-white hover:underline cursor-pointer"
+                >
+                  <LogOut className="h-3 w-3" />
+                  <span>Sign out</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void onCloudSignIn()}
+                className="inline-flex items-center gap-1.5 font-semibold text-blue-800 dark:text-amber-300 hover:underline cursor-pointer"
+              >
+                <CloudUpload className="h-3.5 w-3.5" />
+                <span>Sign in with Google to sync &amp; generate permanent public URLs</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Interactive filter tabs */}
-        <div className="flex items-center gap-1 rounded-xl border border-slate-200 dark:border-blue-300/15 bg-slate-100 dark:bg-[#09122e] p-1">
-          {(
-            [
-              { id: "all", label: `All (${items.length})` },
-              {
-                id: "favorites",
-                label: `Favorites (${items.filter((i) => i.favorite).length})`,
-              },
-              { id: "desktop", label: "Desktop" },
-              { id: "mobile", label: "Mobile" },
-            ] as const
-          ).map((tab) => {
-            const active = filter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilter(tab.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
-                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Interactive filter tabs */}
+          <div className="flex items-center gap-1 rounded-xl border border-slate-200 dark:border-blue-300/15 bg-slate-100 dark:bg-[#09122e] p-1">
+            {(
+              [
+                { id: "all", label: `All (${items.length})` },
+                {
+                  id: "favorites",
+                  label: `Favorites (${items.filter((i) => i.favorite).length})`,
+                },
+                { id: "desktop", label: "Desktop" },
+                { id: "mobile", label: "Mobile" },
+              ] as const
+            ).map((tab) => {
+              const active = filter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilter(tab.id)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={toggleBulkImportPanel}
+            aria-pressed={bulkImportOpen}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+              bulkImportOpen
+                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
+            }`}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>Bulk Import</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleExportPresetsPanel}
+            aria-pressed={exportPresetsOpen}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+              exportPresetsOpen
+                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>Export Presets</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleSelectMode}
+            aria-pressed={selectMode}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+              selectMode
+                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
+            }`}
+          >
+            {selectMode ? (
+              <>
+                <X className="h-3.5 w-3.5" />
+                <span>Done Selecting</span>
+              </>
+            ) : (
+              <>
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span>Bulk Actions</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
+
+      {/* Search & Tag Filter Bar */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 dark:text-blue-200/55" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search by title, style, prompt, or #tag..."
+            aria-label="Search wallpapers by title, style, prompt, or tag"
+            className="w-full rounded-xl border border-slate-200 dark:border-blue-300/20 bg-white/90 dark:bg-[#0c1738] pl-9 pr-8 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-blue-200/45 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {allLibraryTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="Filter by tag">
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-blue-200/70 mr-1">
+              <Tag className="h-3 w-3 text-amber-500 dark:text-amber-400" />
+              <span>Tags:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTagFilter(null)}
+              className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                activeTagFilter === null
+                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                  : "border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] text-slate-600 dark:text-slate-300 hover:border-slate-300"
+              }`}
+            >
+              All
+            </button>
+            {allLibraryTags.map(({ tag, count }) => {
+              const active = activeTagFilter === tag;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setActiveTagFilter(active ? null : tag)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                      : "border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-blue-300/35"
+                  }`}
+                >
+                  #{tag} ({count})
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {renameFeedback && (
+        <div
+          role="status"
+          className="mt-4 rounded-xl border border-blue-700/25 dark:border-amber-400/35 bg-blue-50 dark:bg-amber-400/10 px-4 py-2.5 text-xs font-medium text-blue-950 dark:text-amber-100"
+        >
+          {renameFeedback}
+        </div>
+      )}
+
+      {/* Bulk Import Workbench */}
+      {bulkImportOpen && (
+        <div className="mt-5 rounded-2xl border border-slate-200 dark:border-blue-300/20 bg-white/95 dark:bg-[#0c1738]/95 p-5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 dark:border-blue-300/12 pb-3.5">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-amber-50">
+                Bulk Import Local Wallpapers
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-blue-200/75">
+                Select multiple images from your device. StarryWalls automatically generates titles, matching device targets, painterly style tags, prompts, and 5-color palettes.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBulkImportOpen(false)}
+              aria-label="Close bulk import panel"
+              className="rounded-lg border border-slate-200 dark:border-blue-300/20 p-1.5 text-slate-500 hover:text-slate-900 dark:text-blue-200/75 dark:hover:text-white cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/*"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void processBulkFiles(e.target.files);
+              }
+            }}
+            className="hidden"
+          />
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingFiles(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              setIsDraggingFiles(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingFiles(false);
+              if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                void processBulkFiles(e.dataTransfer.files);
+              }
+            }}
+            className={`mt-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors ${
+              isDraggingFiles
+                ? "border-amber-400 bg-amber-50/60 dark:bg-amber-400/10"
+                : "border-slate-300 dark:border-blue-300/25 bg-slate-50/75 dark:bg-[#081028]"
+            }`}
+          >
+            <ImagePlus className="h-8 w-8 text-blue-800 dark:text-amber-400" />
+            <p className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-amber-50">
+              {isImporting && importProgress
+                ? `Analyzing & importing ${importProgress.done} of ${importProgress.total} image${
+                    importProgress.total === 1 ? "" : "s"
+                  }...`
+                : "Drop local image files here, or browse from your device"}
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-blue-200/70">
+              Supports PNG, JPG, WebP, GIF, and AVIF · Multi-select enabled
+            </p>
+            <button
+              type="button"
+              disabled={isImporting}
+              onClick={() => fileInputRef.current?.click()}
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-blue-900 dark:bg-amber-400 px-4 py-2.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{isImporting ? "Importing..." : "Select Images from Device"}</span>
+            </button>
+          </div>
+
+          {recentImports.length > 0 && (
+            <div className="mt-4 border-t border-slate-200/70 dark:border-blue-300/12 pt-4">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <span className="text-xs font-semibold tracking-wide text-slate-800 dark:text-amber-100">
+                  Last Imported Batch ({recentImports.length}) — Auto-Generated Metadata
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRecentImports([])}
+                  className="text-[11px] text-slate-500 dark:text-blue-200/70 hover:underline cursor-pointer"
+                >
+                  Clear list
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {recentImports.map((imp) => (
+                  <button
+                    key={imp.id}
+                    type="button"
+                    onClick={() => onSelectInStudio(imp)}
+                    className="flex items-center gap-3 rounded-xl border border-slate-200 dark:border-blue-300/15 bg-slate-50/75 dark:bg-[#09122e] p-2.5 text-left hover:border-amber-500/60 transition-colors cursor-pointer"
+                  >
+                    <img
+                      src={imp.imageUrl}
+                      alt={imp.title}
+                      className="h-12 w-16 rounded-lg object-cover shrink-0 bg-slate-900"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-slate-900 dark:text-amber-50 truncate">
+                        {imp.title}
+                      </p>
+                      <p className="text-[10px] text-slate-600 dark:text-blue-200/75 truncate">
+                        {imp.stylePreset} · {imp.targetWidth}×{imp.targetHeight}
+                      </p>
+                      {imp.palette && imp.palette.length > 0 && (
+                        <div className="mt-1 flex items-center gap-1" aria-hidden="true">
+                          {imp.palette.map((hex) => (
+                            <span
+                              key={hex}
+                              style={{ backgroundColor: hex }}
+                              className="h-2.5 w-2.5 rounded-xs ring-1 ring-black/15"
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Export Presets Workbench */}
+      {exportPresetsOpen && (
+        <div className="mt-5 rounded-2xl border border-slate-200 dark:border-blue-300/20 bg-white/95 dark:bg-[#0c1738]/95 p-5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 dark:border-blue-300/12 pb-3.5">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-amber-50">
+                Export Presets
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-blue-200/75">
+                Configure preferred file formats and compression per device category. Active presets are automatically used by card Download buttons.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleResetDefaultPresets}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-blue-300/20 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#13224f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Reset Defaults</span>
+            </button>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Create Preset Form */}
+            <div className="lg:col-span-5 flex flex-col gap-3.5 rounded-xl border border-slate-200/80 dark:border-blue-300/12 bg-slate-50/75 dark:bg-[#081028] p-4">
+              <span className="text-xs font-semibold tracking-wide text-slate-800 dark:text-amber-100">
+                Create Custom Export Preset
+              </span>
+
+              <div>
+                <label
+                  htmlFor="export-preset-name"
+                  className="block text-[11px] font-medium text-slate-600 dark:text-blue-200/75 mb-1"
+                >
+                  Preset Name
+                </label>
+                <input
+                  id="export-preset-name"
+                  type="text"
+                  maxLength={48}
+                  value={newPresetName}
+                  onChange={(e) => setNewPresetName(e.target.value)}
+                  placeholder="e.g., OLED Compact WebP 85%"
+                  className="w-full rounded-lg border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <span className="block text-[11px] font-medium text-slate-600 dark:text-blue-200/75 mb-1">
+                  Device Category
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "windows", label: "Windows", Icon: Monitor },
+                      { id: "android", label: "Android", Icon: Smartphone },
+                      { id: "custom", label: "Custom", Icon: SlidersHorizontal },
+                    ] as const
+                  ).map(({ id, label, Icon }) => {
+                    const active = newPresetCategory === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setNewPresetCategory(id)}
+                        className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                            : "border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200"
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-[11px] font-medium text-slate-600 dark:text-blue-200/75 mb-1">
+                  File Format
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(["png", "jpeg", "webp"] as ExportFormat[]).map((fmt) => {
+                    const active = newPresetFormat === fmt;
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => setNewPresetFormat(fmt)}
+                        className={`rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                            : "border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200"
+                        }`}
+                      >
+                        {fmt === "jpeg" ? "JPG" : fmt.toUpperCase()}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[11px] text-slate-600 dark:text-blue-200/80 mb-1">
+                  <span>Compression Quality</span>
+                  <span className="font-mono-spec">
+                    {newPresetFormat === "png" ? "Lossless (100%)" : `${newPresetQuality}%`}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={50}
+                  max={100}
+                  step={2}
+                  disabled={newPresetFormat === "png"}
+                  value={newPresetFormat === "png" ? 100 : newPresetQuality}
+                  onChange={(e) => setNewPresetQuality(Number(e.target.value))}
+                  className="starry-slider w-full bg-slate-200 dark:bg-[#192b63] disabled:opacity-45"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-blue-200/65">
+                  {newPresetFormat === "png"
+                    ? "PNG is always pixel-lossless."
+                    : "Lower quality shrinks file size; 85–94% keeps brushwork crisp."}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveNewExportPreset}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-900 dark:bg-amber-400 px-4 py-2.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 transition-colors cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Save &amp; Activate Preset</span>
+              </button>
+            </div>
+
+            {/* Saved Presets List */}
+            <div className="lg:col-span-7 flex flex-col gap-2.5">
+              <span className="text-xs font-semibold tracking-wide text-slate-800 dark:text-amber-100">
+                Saved Presets ({exportPresets.length})
+              </span>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {exportPresets.map((preset) => {
+                  const categoryLabel =
+                    preset.deviceCategory === "windows"
+                      ? "Windows"
+                      : preset.deviceCategory === "android"
+                        ? "Android"
+                        : "Custom";
+                  const fmtLabel =
+                    preset.format === "jpeg" ? "JPG" : preset.format.toUpperCase();
+                  const qualityText =
+                    preset.format === "png"
+                      ? "Lossless"
+                      : `${Math.round(preset.quality * 100)}% quality`;
+
+                  return (
+                    <div
+                      key={preset.id}
+                      className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition-colors ${
+                        preset.isActiveForCategory
+                          ? "border-blue-800 dark:border-amber-400 bg-blue-50/70 dark:bg-[#142454]"
+                          : "border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#09122e]"
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-xs font-bold text-slate-900 dark:text-amber-50 truncate">
+                            {preset.name}
+                          </h3>
+                          {exportPresets.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePreset(preset)}
+                              aria-label={`Delete preset ${preset.name}`}
+                              className="text-slate-400 hover:text-rose-500 transition-colors cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] text-slate-600 dark:text-blue-200/75">
+                          <span>{categoryLabel}</span>
+                          <span aria-hidden="true" className="mx-1.5">
+                            ·
+                          </span>
+                          <span className="font-mono-spec font-semibold">{fmtLabel}</span>
+                          <span aria-hidden="true" className="mx-1.5">
+                            ·
+                          </span>
+                          <span>{qualityText}</span>
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1">
+                        {preset.isActiveForCategory ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-900 dark:text-amber-300">
+                            <Check className="h-3.5 w-3.5" />
+                            <span>Active for {categoryLabel}</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleActivatePreset(preset)}
+                            className="text-[11px] font-semibold text-blue-800 dark:text-amber-300 hover:underline cursor-pointer"
+                          >
+                            Set active for {categoryLabel}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Selection, Rename & Tag Workbench */}
+      {selectMode && (
+        <div className="mt-5 rounded-2xl border border-slate-200 dark:border-blue-300/20 bg-white/95 dark:bg-[#0c1738]/95 p-5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 dark:border-blue-300/12 pb-3.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-mono-spec text-xs font-semibold text-slate-900 dark:text-amber-200">
+                {selectedIds.length} selected
+              </span>
+              <button
+                type="button"
+                onClick={handleSelectAllVisible}
+                className="text-xs font-semibold text-blue-800 dark:text-amber-300 hover:underline cursor-pointer"
+              >
+                Select all visible ({filtered.length})
+              </button>
+              {selectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearSelection}
+                  className="text-xs font-medium text-slate-500 dark:text-blue-200/70 hover:underline cursor-pointer"
+                >
+                  Clear selection
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Bulk Action Type Switcher: Rename vs Tag */}
+              <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-blue-300/15 bg-slate-100 dark:bg-[#081028] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setBulkActionTab("rename")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    bulkActionTab === "rename"
+                      ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>Rename</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkActionTab("tag")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    bulkActionTab === "tag"
+                      ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <Tag className="h-3 w-3" />
+                  <span>Tag</span>
+                </button>
+              </div>
+
+              {bulkActionTab === "rename" ? (
+                <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-blue-300/15 bg-slate-100 dark:bg-[#081028] p-0.5">
+                  {(
+                    [
+                      { id: "series", label: "Numbered Series" },
+                      { id: "affix", label: "Prefix / Suffix" },
+                      { id: "individual", label: "Custom Each" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setRenameMode(m.id)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        renameMode === m.id
+                          ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
+                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-blue-300/15 bg-slate-100 dark:bg-[#081028] p-0.5">
+                  {(
+                    [
+                      { id: "add", label: "Add Tags" },
+                      { id: "remove", label: "Remove Tags" },
+                      { id: "replace", label: "Replace Tags" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setTagOpMode(m.id)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        tagOpMode === m.id
+                          ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
+                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {selectedItems.length === 0 ? (
+            <p className="pt-4 text-xs text-slate-500 dark:text-blue-200/70">
+              Click any wallpaper cards below to select them for batch{" "}
+              {bulkActionTab === "rename" ? "renaming" : "tagging"}.
+            </p>
+          ) : bulkActionTab === "tag" ? (
+            <div className="mt-4 flex flex-col gap-4">
+              <div className="max-w-xl">
+                <label
+                  htmlFor="batch-tag-input"
+                  className="block text-xs font-semibold text-slate-700 dark:text-amber-100 mb-1.5"
+                >
+                  {tagOpMode === "add"
+                    ? "Labels to add (comma or space separated)"
+                    : tagOpMode === "remove"
+                      ? "Labels to remove from selected wallpapers"
+                      : "Replace all labels on selected wallpapers with"}
+                </label>
+                <input
+                  id="batch-tag-input"
+                  type="text"
+                  maxLength={140}
+                  value={tagInput}
+                  onChange={(e) => setTagInput(e.target.value)}
+                  placeholder="e.g., nocturne, gold-sky, desktop-hero"
+                  className="w-full rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#081028] px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+
+              {/* Quick-select existing or suggested tags */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-blue-200/70 mr-1">
+                  {tagOpMode === "remove" ? "Present on selected:" : "Quick labels:"}
+                </span>
+                {(tagOpMode === "remove"
+                  ? selectedExistingTags
+                  : Array.from(
+                      new Set([
+                        ...allLibraryTags.map((t) => t.tag),
+                        ...SUGGESTED_STARTER_TAGS,
+                      ])
+                    )
+                ).map((tag) => {
+                  const chosen = parsedInputTags.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => handleAppendTagToken(tag)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        chosen
+                          ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                          : "border-slate-200 dark:border-blue-300/15 bg-slate-50 dark:bg-[#09122e] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/35"
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+                {tagOpMode === "remove" && selectedExistingTags.length === 0 && (
+                  <span className="text-[11px] text-slate-400 dark:text-blue-200/55">
+                    Selected wallpapers have no labels yet.
+                  </span>
+                )}
+              </div>
+
+              {/* Live Tag Preview + Apply Button */}
+              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200/70 dark:border-blue-300/12 pt-3.5">
+                <div className="text-xs text-slate-600 dark:text-blue-200/80 space-y-1 max-w-2xl">
+                  {tagPreview.slice(0, 3).map((entry) => (
+                    <p key={entry.id} className="truncate">
+                      <span className="font-medium text-slate-800 dark:text-slate-200">
+                        {entry.title}
+                      </span>
+                      <span aria-hidden="true" className="mx-1.5">
+                        →
+                      </span>
+                      <span className="font-semibold text-blue-900 dark:text-amber-200">
+                        {entry.newTags.length > 0
+                          ? entry.newTags.map((t) => `#${t}`).join(" ")
+                          : "(no labels)"}
+                      </span>
+                    </p>
+                  ))}
+                  {tagPreview.length > 3 && (
+                    <p className="text-[11px] text-slate-400 dark:text-blue-200/60">
+                      +{tagPreview.length - 3} more selected
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!canApplyTags || isTagging}
+                  onClick={handleApplyBatchTag}
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-900 dark:bg-amber-400 px-4 py-2.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Tag className="h-4 w-4" />
+                  <span>
+                    {isTagging
+                      ? "Saving Labels..."
+                      : `Apply Tags (${selectedItems.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-4 flex flex-col gap-4">
+              {renameMode === "series" && (
+                <div className="max-w-md">
+                  <label
+                    htmlFor="batch-series-base"
+                    className="block text-xs font-semibold text-slate-700 dark:text-amber-100 mb-1.5"
+                  >
+                    Base Title (automatically numbered 01, 02…)
+                  </label>
+                  <input
+                    id="batch-series-base"
+                    type="text"
+                    maxLength={72}
+                    value={seriesBase}
+                    onChange={(e) => setSeriesBase(e.target.value)}
+                    placeholder="e.g., Arles Nocturne"
+                    className="w-full rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#081028] px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {renameMode === "affix" && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 max-w-xl">
+                  <div>
+                    <label
+                      htmlFor="batch-prefix"
+                      className="block text-xs font-semibold text-slate-700 dark:text-amber-100 mb-1.5"
+                    >
+                      Prefix
+                    </label>
+                    <input
+                      id="batch-prefix"
+                      type="text"
+                      maxLength={32}
+                      value={prefixText}
+                      onChange={(e) => setPrefixText(e.target.value)}
+                      placeholder="e.g., 4K · "
+                      className="w-full rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#081028] px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="batch-suffix"
+                      className="block text-xs font-semibold text-slate-700 dark:text-amber-100 mb-1.5"
+                    >
+                      Suffix
+                    </label>
+                    <input
+                      id="batch-suffix"
+                      type="text"
+                      maxLength={32}
+                      value={suffixText}
+                      onChange={(e) => setSuffixText(e.target.value)}
+                      placeholder="e.g., (Remastered)"
+                      className="w-full rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#081028] px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {renameMode === "individual" && (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {selectedItems.map((item) => (
+                    <div key={item.id} className="flex flex-col gap-1">
+                      <label
+                        htmlFor={`rename-${item.id}`}
+                        className="text-[11px] text-slate-500 dark:text-blue-200/70 truncate"
+                      >
+                        Current: {item.title}
+                      </label>
+                      <input
+                        id={`rename-${item.id}`}
+                        type="text"
+                        maxLength={80}
+                        value={individualTitles[item.id] ?? item.title}
+                        onChange={(e) =>
+                          setIndividualTitles((prev) => ({
+                            ...prev,
+                            [item.id]: e.target.value,
+                          }))
+                        }
+                        className="w-full rounded-lg border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#081028] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Live preview + Apply button */}
+              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200/70 dark:border-blue-300/12 pt-3.5">
+                <div className="text-xs text-slate-600 dark:text-blue-200/80 space-y-1 max-w-2xl">
+                  {renamePreview.slice(0, 3).map((entry) => (
+                    <p key={entry.id} className="truncate">
+                      <span className="text-slate-400 dark:text-blue-200/50">{entry.oldTitle}</span>
+                      <span aria-hidden="true" className="mx-1.5">
+                        →
+                      </span>
+                      <span className="font-semibold text-slate-900 dark:text-amber-200">
+                        {entry.newTitle || "(empty)"}
+                      </span>
+                    </p>
+                  ))}
+                  {renamePreview.length > 3 && (
+                    <p className="text-[11px] text-slate-400 dark:text-blue-200/60">
+                      +{renamePreview.length - 3} more selected
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!canApplyRename || isRenaming}
+                  onClick={handleApplyBatchRename}
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-900 dark:bg-amber-400 px-4 py-2.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Check className="h-4 w-4" />
+                  <span>
+                    {isRenaming
+                      ? "Saving Titles..."
+                      : `Apply Rename (${selectedItems.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <div className="mt-10 rounded-2xl border border-slate-200 dark:border-blue-300/15 bg-white/70 dark:bg-[#0c1738]/70 p-12 text-center">
@@ -115,18 +1504,28 @@ export function GalleryView({
         <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((item) => {
             const isSelected = item.id === activeId;
+            const isChecked = selectedIds.includes(item.id);
+            const activeExportPreset = getActivePresetForCategory(item.deviceCategory);
+            const exportFmtLabel =
+              activeExportPreset.format === "jpeg"
+                ? "JPG"
+                : activeExportPreset.format.toUpperCase();
             return (
               <article
                 key={item.id}
                 className={`group flex flex-col overflow-hidden rounded-2xl border transition-all duration-150 bg-white dark:bg-[#0c1738] ${
-                  isSelected
+                  selectMode && isChecked
+                    ? "border-amber-500 dark:border-amber-400 ring-2 ring-amber-400/35 shadow-md"
+                    : isSelected
                     ? "border-blue-800 dark:border-amber-400 shadow-md"
                     : "border-slate-200 dark:border-blue-300/15 hover:border-slate-300 dark:hover:border-blue-300/35"
                 }`}
               >
                 <button
                   type="button"
-                  onClick={() => onSelectInStudio(item)}
+                  onClick={() =>
+                    selectMode ? toggleItemSelected(item) : onSelectInStudio(item)
+                  }
                   className="relative aspect-[16/10] w-full overflow-hidden bg-gradient-to-br from-[#0e1f4d] to-[#060d24] text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 >
                   <img
@@ -136,6 +1535,23 @@ export function GalleryView({
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                   />
+
+                  {selectMode && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute top-3 left-3 inline-flex h-7 w-7 items-center justify-center rounded-lg backdrop-blur-sm transition-colors ${
+                        isChecked
+                          ? "bg-amber-400 text-[#071029]"
+                          : "bg-slate-950/65 text-white/85"
+                      }`}
+                    >
+                      {isChecked ? (
+                        <CheckSquare className="h-4 w-4" />
+                      ) : (
+                        <Square className="h-4 w-4" />
+                      )}
+                    </span>
+                  )}
                 </button>
 
                 <div className="flex flex-1 flex-col justify-between gap-3 p-4">
@@ -149,17 +1565,133 @@ export function GalleryView({
                       <span className="font-mono-spec">
                         {item.targetWidth}×{item.targetHeight}
                       </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-spec">
+                        {exportFmtLabel}
+                        {activeExportPreset.format !== "png"
+                          ? ` ${Math.round(activeExportPreset.quality * 100)}%`
+                          : ""}
+                      </span>
+                      {item.cloudUrl && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-blue-800 dark:text-amber-300 font-semibold">
+                            Cloud Synced
+                          </span>
+                        </>
+                      )}
                     </p>
+                    {item.tags && item.tags.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        {item.tags.map((tag) => {
+                          const isFilterActive = activeTagFilter === tag;
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() =>
+                                setActiveTagFilter(isFilterActive ? null : tag)
+                              }
+                              title={`Filter gallery by #${tag}`}
+                              className={`text-[11px] font-semibold transition-colors cursor-pointer ${
+                                isFilterActive
+                                  ? "text-amber-600 dark:text-amber-300 underline"
+                                  : "text-blue-800/85 dark:text-amber-300/85 hover:underline"
+                              }`}
+                            >
+                              #{tag}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 border-t border-slate-100 dark:border-blue-300/10 pt-3">
+                  {/* Cloud Sync & Permanent Public URL Box */}
+                  {item.cloudUrl ? (
+                    <div className="rounded-xl border border-blue-700/20 dark:border-amber-400/25 bg-blue-50/55 dark:bg-[#081028] p-2.5 flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-950 dark:text-amber-200">
+                          <Cloud className="h-3 w-3 text-amber-500 dark:text-amber-400" />
+                          <span>Permanent Public Link</span>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCloudLink(item)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-2 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            {copiedLinkId === item.id ? (
+                              <Check className="h-3 w-3 text-amber-500" />
+                            ) : (
+                              <Copy className="h-3 w-3 text-blue-700 dark:text-amber-400" />
+                            )}
+                            <span>{copiedLinkId === item.id ? "Copied" : "Copy URL"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenPublicLink(item)}
+                            title="Open permanent public wallpaper page"
+                            aria-label={`Open public page for ${item.title}`}
+                            className="rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] p-1 text-slate-700 dark:text-slate-200 hover:border-amber-500/60 transition-colors cursor-pointer"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onUnsyncCloud(item)}
+                            disabled={syncingIds.includes(item.id)}
+                            title="Remove permanent public link from cloud"
+                            aria-label={`Remove cloud link for ${item.title}`}
+                            className="rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] p-1 text-slate-500 hover:text-rose-500 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <CloudOff className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        readOnly
+                        aria-label={`Permanent URL for ${item.title}`}
+                        value={item.cloudUrl}
+                        onFocus={(e) => e.currentTarget.select()}
+                        className="w-full rounded-md border border-slate-200/80 dark:border-blue-300/15 bg-white/90 dark:bg-[#0c1738] px-2 py-1 font-mono-spec text-[10px] text-slate-700 dark:text-blue-100/85 focus:outline-none"
+                      />
+                    </div>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => onSelectInStudio(item)}
-                      className="text-xs font-semibold text-blue-900 dark:text-amber-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                      disabled={syncingIds.includes(item.id)}
+                      onClick={() => void handleCardCloudSync(item)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#09122e] px-3 py-2 text-xs font-semibold text-blue-900 dark:text-amber-200 hover:border-blue-700/40 dark:hover:border-amber-400/50 transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      Open in Studio
+                      <CloudUpload className="h-3.5 w-3.5" />
+                      <span>
+                        {syncingIds.includes(item.id)
+                          ? "Syncing to Cloud..."
+                          : "Cloud Sync & Get Public URL"}
+                      </span>
                     </button>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-100 dark:border-blue-300/10 pt-3">
+                    {selectMode ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleItemSelected(item)}
+                        className="text-xs font-semibold text-blue-900 dark:text-amber-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {isChecked ? "Deselect" : "Select"}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onSelectInStudio(item)}
+                        className="text-xs font-semibold text-blue-900 dark:text-amber-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Open in Studio
+                      </button>
+                    )}
 
                     <div className="flex items-center gap-1">
                       <button
@@ -199,11 +1731,25 @@ export function GalleryView({
                         type="button"
                         onClick={() => handleQuickDownload(item)}
                         disabled={downloadingId === item.id}
-                        aria-label="Download PNG"
-                        title="Download PNG"
+                        aria-label={`Download ${exportFmtLabel} via ${activeExportPreset.name}`}
+                        title={`Download ${exportFmtLabel} (${
+                          activeExportPreset.format === "png"
+                            ? "Lossless"
+                            : `${Math.round(activeExportPreset.quality * 100)}%`
+                        }) · Preset: ${activeExportPreset.name}`}
                         className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                       >
                         <Download className="h-4 w-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onShare(item)}
+                        aria-label="Share to social"
+                        title="Share to social"
+                        className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      >
+                        <Share2 className="h-4 w-4" />
                       </button>
 
                       {!item.isCurated && (

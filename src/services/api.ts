@@ -90,3 +90,18 @@ export async function requestGenerateWallpaper(params: {
   });
   return parseJsonOrThrow(res);
 }
+
+export async function requestSocialCaption(params: {
+  title: string;
+  prompt: string;
+  stylePreset: StylePresetId;
+  targetWidth: number;
+  targetHeight: number;
+}): Promise<{ caption: string }> {
+  const res = await fetch("/api/social-caption", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  return parseJsonOrThrow<{ caption: string }>(res);
+}

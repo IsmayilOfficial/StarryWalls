@@ -1,13 +1,19 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
-import { WallpaperItem } from "../types/wallpaper";
+import { getArtisticCssFilter } from "../services/imageProcessor";
+import { ArtisticFilterId, WallpaperItem } from "../types/wallpaper";
 
 interface LightboxModalProps {
   wallpaper: WallpaperItem | null;
+  artisticFilter?: ArtisticFilterId;
   onClose: () => void;
 }
 
-export function LightboxModal({ wallpaper, onClose }: LightboxModalProps) {
+export function LightboxModal({
+  wallpaper,
+  artisticFilter = "none",
+  onClose,
+}: LightboxModalProps) {
   useEffect(() => {
     if (!wallpaper) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -18,6 +24,8 @@ export function LightboxModal({ wallpaper, onClose }: LightboxModalProps) {
   }, [wallpaper, onClose]);
 
   if (!wallpaper) return null;
+
+  const cssFilter = getArtisticCssFilter(artisticFilter);
 
   return (
     <div
@@ -44,6 +52,7 @@ export function LightboxModal({ wallpaper, onClose }: LightboxModalProps) {
           src={wallpaper.imageUrl}
           alt={wallpaper.title}
           referrerPolicy="no-referrer"
+          style={{ filter: cssFilter === "none" ? undefined : cssFilter }}
           className="max-h-[80vh] max-w-full rounded-xl object-contain shadow-2xl ring-1 ring-white/15"
         />
         <div className="text-center text-white">

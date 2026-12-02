@@ -1,0 +1,148 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidStylePreset(val) {
+      return val is string && val in [
+        'Van Gogh Swirls',
+        'Impressionist',
+        'Cyberpunk',
+        'Minimal Gradient',
+        'Anime Landscape',
+        'Dark OLED',
+        'Abstract 3D',
+        'Photoreal Nature'
+      ];
+    }
+
+    function isValidDeviceCategory(val) {
+      return val is string && val in ['windows', 'android', 'custom'];
+    }
+
+    function isValidPalette(list) {
+      return list is list
+        && list.size() <= 5
+        && (list.size() == 0 || (list[0] is string && list[0].size() <= 16));
+    }
+
+    function isValidPublicWallpaper(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'localWallpaperId',
+          'title',
+          'prompt',
+          'enhancedPrompt',
+          'stylePreset',
+          'deviceCategory',
+          'deviceId',
+          'targetWidth',
+          'targetHeight',
+          'imageDataUrl',
+          'palette',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'localWallpaperId',
+          'title',
+          'prompt',
+          'enhancedPrompt',
+          'stylePreset',
+          'deviceCategory',
+          'deviceId',
+          'targetWidth',
+          'targetHeight',
+          'imageDataUrl',
+          'palette',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.localWallpaperId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 900
+        && data.enhancedPrompt is string && data.enhancedPrompt.size() >= 1 && data.enhancedPrompt.size() <= 1600
+        && isValidStylePreset(data.stylePreset)
+        && isValidDeviceCategory(data.deviceCategory)
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 64
+        && (data.targetWidth is int || data.targetWidth is float)
+        && data.targetWidth >= 256 && data.targetWidth <= 7680
+        && (data.targetHeight is int || data.targetHeight is float)
+        && data.targetHeight >= 256 && data.targetHeight <= 4320
+        && data.imageDataUrl is string
+        && data.imageDataUrl.size() >= 20
+        && data.imageDataUrl.size() <= 850000
+        && data.imageDataUrl.matches('^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$')
+        && isValidPalette(data.palette)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /publicWallpapers/{shareId} {
+      // Anyone with the permanent share link can fetch that single wallpaper document
+      allow get: if isValidId(shareId);
+
+      // Listing is strictly scoped to the verified owner's own synced items (prevents collection scraping)
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(shareId)
+        && isValidPublicWallpaper(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(shareId)
+        && existing().ownerId == request.auth.uid
+        && isValidPublicWallpaper(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().localWallpaperId == existing().localWallpaperId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'prompt',
+          'enhancedPrompt',
+          'stylePreset',
+          'deviceCategory',
+          'deviceId',
+          'targetWidth',
+          'targetHeight',
+          'imageDataUrl',
+          'palette',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(shareId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

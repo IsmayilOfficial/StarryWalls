@@ -105,12 +105,17 @@ export async function getDailyInspiration(forceRefresh = false): Promise<DailyIn
         tfa?: { titles?: { normalized?: string }; extract?: string };
         image?: { title?: string; description?: { text?: string } };
       };
-      const candidateTitle =
-        wikiJson.image?.description?.text?.slice(0, 90) ||
+      const rawTitle =
+        wikiJson.image?.description?.text ||
         wikiJson.tfa?.titles?.normalized ||
         "";
+      const normalized = rawTitle.replace(/\s+/g, " ").trim();
+      const candidateTitle =
+        normalized.length > 110
+          ? `${normalized.slice(0, 110).replace(/\s+\S*$/, "")}…`
+          : normalized;
       if (candidateTitle && candidateTitle.length > 4) {
-        dailyTopic = candidateTitle.replace(/\s+/g, " ").trim();
+        dailyTopic = candidateTitle;
         liveHits++;
       }
     }

@@ -1,23 +1,36 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Check,
   ChevronDown,
   ChevronUp,
   CloudSun,
+  History,
   Monitor,
+  Palette,
+  Plus,
+  Redo2,
   RefreshCw,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Trash2,
+  Undo2,
   Wand2,
 } from "lucide-react";
-import { DEVICE_TARGETS, STYLE_PRESETS } from "../constants/presets";
+import { ARTISTIC_FILTERS, DEVICE_TARGETS, STYLE_PRESETS } from "../constants/presets";
 import {
   DailyInspiration,
   DeviceCategory,
   PostProcessSettings,
+  RecentPromptItem,
   StylePresetId,
 } from "../types/wallpaper";
+import {
+  applyPromptSuggestion,
+  getPromptSuggestions,
+  PromptSuggestion,
+} from "../utils/promptSuggestions";
 
 interface ControlPanelProps {
   prompt: string;
@@ -47,6 +60,17 @@ interface ControlPanelProps {
   onPostProcessChange: (next: PostProcessSettings) => void;
   isGenerating: boolean;
   onGenerate: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  undoLabel: string | null;
+  redoLabel: string | null;
+  onUndo: () => void;
+  onRedo: () => void;
+  onOpenShortcuts: () => void;
+  recentPrompts: RecentPromptItem[];
+  onApplyRecentPrompt: (item: RecentPromptItem) => void;
+  onClearRecentPrompts: () => void;
   errorMessage: string | null;
   onDismissError: () => void;
 }
@@ -79,21 +103,93 @@ export function ControlPanel({
   onPostProcessChange,
   isGenerating,
   onGenerate,
+  canUndo,
+  canRedo,
+  undoCount,
+  undoLabel,
+  redoLabel,
+  onUndo,
+  onRedo,
+  onOpenShortcuts,
+  recentPrompts,
+  onApplyRecentPrompt,
+  onClearRecentPrompts,
   errorMessage,
   onDismissError,
 }: ControlPanelProps) {
   const [postOpen, setPostOpen] = useState(true);
+  const [recentOpen, setRecentOpen] = useState(true);
+  const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const { suggestions: promptSuggestions, activeMatchHint } = useMemo(
+    () =>
+      getPromptSuggestions({
+        prompt,
+        stylePreset,
+        deviceCategory,
+        limit: 6,
+      }),
+    [prompt, stylePreset, deviceCategory]
+  );
+
+  function handleInsertSuggestion(suggestion: PromptSuggestion) {
+    const nextPrompt = applyPromptSuggestion(prompt, suggestion, 800);
+    onPromptChange(nextPrompt);
+    requestAnimationFrame(() => {
+      const el = promptTextareaRef.current;
+      if (el) {
+        el.focus();
+        const end = nextPrompt.length;
+        el.setSelectionRange(end, end);
+      }
+    });
+  }
 
   const windowsTargets = DEVICE_TARGETS.filter((d) => d.category === "windows");
   const androidTargets = DEVICE_TARGETS.filter((d) => d.category === "android");
-  const isPortrait =
-    deviceCategory === "android" || (deviceCategory === "custom" && customHeight > customWidth);
 
   return (
     <aside
       aria-label="Wallpaper atelier controls"
       className="flex flex-col gap-5 rounded-2xl border border-slate-200 dark:border-blue-300/15 bg-white/90 dark:bg-[#0c1738]/90 p-5 shadow-sm"
     >
+      {/* Studio History (Undo / Redo) */}
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200/70 dark:border-blue-300/10 pb-3">
+        <div className="min-w-0">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-blue-200/70 block">
+            Studio History
+          </span>
+          <span className="text-[11px] text-slate-600 dark:text-blue-200/80 truncate block">
+            {undoLabel ? `Last: ${undoLabel}` : `${undoCount} edits recorded`}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            aria-label={undoLabel ? `Undo ${undoLabel}` : "Undo"}
+            title={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : "Nothing to undo (Ctrl+Z)"}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+            <span>Undo</span>
+          </button>
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            aria-label={redoLabel ? `Redo ${redoLabel}` : "Redo"}
+            title={redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : "Nothing to redo (Ctrl+Y)"}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+            <span>Redo</span>
+          </button>
+        </div>
+      </div>
+
       {/* 1. Prompt & Surprise Me */}
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -115,6 +211,7 @@ export function ControlPanel({
         </div>
 
         <textarea
+          ref={promptTextareaRef}
           id="wallpaper-prompt"
           rows={3}
           maxLength={800}
@@ -123,6 +220,40 @@ export function ControlPanel({
           placeholder="e.g., A stone observatory above swirling cobalt clouds with golden lantern stars..."
           className="w-full resize-none rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#081028] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-blue-200/40 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 dark:focus:ring-amber-400/25"
         />
+
+        {/* Real-time Context-Aware Prompt Suggestions */}
+        {promptSuggestions.length > 0 && (
+          <div
+            aria-label="Prompt modifier suggestions"
+            className="flex flex-col gap-1.5 pt-0.5"
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold text-slate-600 dark:text-blue-200/80">
+                Suggested modifiers
+              </span>
+              {activeMatchHint && (
+                <span className="truncate text-slate-500 dark:text-blue-200/60">
+                  {activeMatchHint}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {promptSuggestions.map((suggestion) => (
+                <button
+                  key={suggestion.id}
+                  type="button"
+                  onClick={() => handleInsertSuggestion(suggestion)}
+                  title={`${suggestion.category} · ${suggestion.reason}`}
+                  aria-label={`Insert ${suggestion.label} (${suggestion.reason})`}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-blue-300/18 bg-slate-50 dark:bg-[#091331] px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-blue-100 hover:border-blue-600/50 dark:hover:border-amber-400/55 hover:bg-blue-50/70 dark:hover:bg-[#132456] hover:text-blue-950 dark:hover:text-amber-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  <Plus className="h-3 w-3 text-blue-700 dark:text-amber-300 shrink-0" />
+                  <span>{suggestion.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Auto-Enhance & Live Inspiration toggles */}
         <div className="flex flex-col gap-2 pt-0.5">
@@ -178,6 +309,100 @@ export function ControlPanel({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Recent Successful Prompts Panel (Last 10) */}
+      <div className="flex flex-col gap-2 border-t border-slate-200/70 dark:border-blue-300/10 pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setRecentOpen((prev) => !prev)}
+            aria-expanded={recentOpen}
+            className="flex flex-1 items-center justify-between gap-2 text-xs font-semibold tracking-wide text-slate-800 dark:text-amber-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <History className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+              <span>Recent Prompts</span>
+              <span className="font-mono-spec text-[11px] font-normal text-slate-500 dark:text-blue-200/65">
+                {recentPrompts.length}/10
+              </span>
+            </span>
+            {recentOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </button>
+
+          {recentPrompts.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearRecentPrompts}
+              title="Clear recent prompts"
+              aria-label="Clear recent prompts"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-slate-500 dark:text-blue-200/65 hover:text-rose-600 dark:hover:text-rose-300 transition-colors cursor-pointer shrink-0"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
+
+        {recentOpen && (
+          <div aria-label="Recent successful prompts">
+            {recentPrompts.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 dark:border-blue-300/15 bg-slate-50/60 dark:bg-[#081028]/70 px-3 py-2.5 text-[11px] leading-relaxed text-slate-500 dark:text-blue-200/65">
+                Your last 10 successful prompts will appear here after generation so you can re-apply them in one click.
+              </p>
+            ) : (
+              <div className="max-h-52 overflow-y-auto flex flex-col gap-1.5 pr-0.5">
+                {recentPrompts.map((item) => {
+                  const isCurrent = item.prompt.trim() === prompt.trim();
+                  const timeLabel = (() => {
+                    try {
+                      return new Date(item.timestamp).toLocaleTimeString([], {
+                        hour: "numeric",
+                        minute: "2-digit",
+                      });
+                    } catch {
+                      return "";
+                    }
+                  })();
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onApplyRecentPrompt(item)}
+                      title="Click to re-apply this prompt to the current studio session"
+                      className={`group flex flex-col gap-1 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                        isCurrent
+                          ? "border-blue-800 dark:border-amber-400 bg-blue-50/90 dark:bg-[#172a61]"
+                          : "border-slate-200/90 dark:border-blue-300/15 bg-slate-50/80 dark:bg-[#09122e] hover:border-blue-400/60 dark:hover:border-amber-400/50 hover:bg-white dark:hover:bg-[#101e46]"
+                      }`}
+                    >
+                      <span className="line-clamp-2 text-xs font-medium leading-snug text-slate-800 dark:text-slate-100">
+                        {item.prompt}
+                      </span>
+                      <span className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-blue-200/65">
+                        <span className="truncate">
+                          {item.stylePreset}
+                          {timeLabel ? ` · ${timeLabel}` : ""}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-0.5 font-semibold shrink-0 ${
+                            isCurrent
+                              ? "text-blue-900 dark:text-amber-300"
+                              : "text-blue-700 dark:text-amber-300/90 opacity-80 group-hover:opacity-100"
+                          }`}
+                        >
+                          {isCurrent && <Check className="h-3 w-3" />}
+                          <span>{isCurrent ? "Active" : "Apply"}</span>
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 2. Style Presets */}
@@ -354,7 +579,51 @@ export function ControlPanel({
         )}
       </div>
 
-      {/* 4. Post-Processing Controls */}
+      {/* 4. Artistic Filters (real-time CSS preview + export) */}
+      <div className="flex flex-col gap-2.5 border-t border-slate-200/70 dark:border-blue-300/10 pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-800 dark:text-amber-100">
+            <Palette className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+            <span>Artistic Filters</span>
+          </span>
+          {postProcess.artisticFilter !== "none" && (
+            <button
+              type="button"
+              onClick={() =>
+                onPostProcessChange({ ...postProcess, artisticFilter: "none" })
+              }
+              className="text-[11px] font-semibold text-blue-800 dark:text-amber-300 hover:underline cursor-pointer"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          {ARTISTIC_FILTERS.map((filter) => {
+            const active = postProcess.artisticFilter === filter.id;
+            return (
+              <button
+                key={filter.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() =>
+                  onPostProcessChange({ ...postProcess, artisticFilter: filter.id })
+                }
+                className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap truncate cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                  active
+                    ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200 shadow-sm"
+                    : "border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#09122e] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/35"
+                }`}
+              >
+                {filter.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 5. Post-Processing Controls */}
       <div className="flex flex-col gap-3 border-t border-slate-200/70 dark:border-blue-300/10 pt-4">
         <button
           type="button"
@@ -399,6 +668,34 @@ export function ControlPanel({
                 onChange={(e) =>
                   onPostProcessChange({ ...postProcess, dimPercent: Number(e.target.value) })
                 }
+                className="starry-slider w-full bg-slate-200 dark:bg-[#192b63]"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-blue-200/80 mb-1">
+                <label htmlFor="impasto-intensity-slider">Impasto Stroke Depth</label>
+                <span className="font-mono-spec">
+                  {postProcess.impastoPreview ? `${postProcess.impastoIntensity}%` : "Off"}
+                </span>
+              </div>
+              <input
+                id="impasto-intensity-slider"
+                type="range"
+                min={0}
+                max={100}
+                step={2}
+                aria-label="Impasto texture overlay intensity"
+                value={postProcess.impastoPreview ? postProcess.impastoIntensity : 0}
+                onChange={(e) => {
+                  const nextVal = Number(e.target.value);
+                  onPostProcessChange({
+                    ...postProcess,
+                    impastoPreview: nextVal > 0,
+                    impastoIntensity:
+                      nextVal > 0 ? nextVal : postProcess.impastoIntensity,
+                  });
+                }}
                 className="starry-slider w-full bg-slate-200 dark:bg-[#192b63]"
               />
             </div>
@@ -454,22 +751,35 @@ export function ControlPanel({
                 <span>Soft vignette</span>
               </label>
 
-              {isPortrait && (
-                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={postProcess.showSafeZoneOverlay}
-                    onChange={(e) =>
-                      onPostProcessChange({
-                        ...postProcess,
-                        showSafeZoneOverlay: e.target.checked,
-                      })
-                    }
-                    className="h-4 w-4 rounded border-slate-300 accent-amber-500 cursor-pointer"
-                  />
-                  <span>Safe-zone guide</span>
-                </label>
-              )}
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={postProcess.showSafeZoneOverlay}
+                  onChange={(e) =>
+                    onPostProcessChange({
+                      ...postProcess,
+                      showSafeZoneOverlay: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 rounded border-slate-300 accent-amber-500 cursor-pointer"
+                />
+                <span>Safe-zone grid</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={postProcess.watermarkEnabled}
+                  onChange={(e) =>
+                    onPostProcessChange({
+                      ...postProcess,
+                      watermarkEnabled: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 rounded border-slate-300 accent-amber-500 cursor-pointer"
+                />
+                <span>Watermark</span>
+              </label>
             </div>
 
             <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
@@ -516,14 +826,27 @@ export function ControlPanel({
       )}
 
       {/* 5. Primary Generate CTA */}
-      <button
-        type="button"
-        onClick={onGenerate}
-        disabled={isGenerating || !prompt.trim()}
-        className="w-full rounded-xl bg-blue-900 dark:bg-amber-400 px-5 py-3.5 text-sm font-bold text-white dark:text-[#071029] shadow-md hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-50 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-      >
-        {isGenerating ? "Painting Wallpaper..." : "Generate Wallpaper"}
-      </button>
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={onGenerate}
+          disabled={isGenerating || !prompt.trim()}
+          title="Generate Wallpaper (Ctrl+Enter)"
+          className="adaptive-accent-cta w-full rounded-xl bg-blue-900 dark:bg-amber-400 px-5 py-3.5 text-sm font-bold text-white dark:text-[#071029] shadow-md hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-50 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+        >
+          {isGenerating ? "Painting Wallpaper..." : "Generate Wallpaper"}
+        </button>
+        <p className="text-center text-[11px] text-slate-500 dark:text-blue-200/60">
+          Ctrl+Enter generate · Ctrl+S save ·{" "}
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            className="font-semibold text-blue-800 dark:text-amber-300 hover:underline cursor-pointer"
+          >
+            Ctrl+/ shortcuts
+          </button>
+        </p>
+      </div>
     </aside>
   );
 }
