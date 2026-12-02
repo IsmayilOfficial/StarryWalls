@@ -1,0 +1,362 @@
+import { Type } from "@google/genai";
+import { getGeminiClient, GeminiConfigError } from "./geminiClient.ts";
+import { StylePresetName } from "./safety.ts";
+import { DailyInspirationData } from "./inspiration.ts";
+
+export interface EnhanceRequest {
+  prompt: string;
+  stylePreset: StylePresetName;
+  deviceCategory: "windows" | "android" | "custom";
+  targetWidth: number;
+  targetHeight: number;
+  inspiration?: DailyInspirationData | null;
+  blendInspiration?: boolean;
+}
+
+export interface EnhancedPromptResult {
+  title: string;
+  enhancedPrompt: string;
+}
+
+export interface GenerateWallpaperRequest {
+  prompt: string;
+  stylePreset: StylePresetName;
+  deviceCategory: "windows" | "android" | "custom";
+  targetWidth: number;
+  targetHeight: number;
+  autoEnhance: boolean;
+  blendInspiration: boolean;
+  inspiration?: DailyInspirationData | null;
+  highResolutionMode?: boolean;
+  referenceImageBase64?: string;
+  referenceMimeType?: string;
+  variationNote?: string;
+}
+
+export interface GenerateWallpaperResult {
+  imageDataUrl: string;
+  title: string;
+  enhancedPrompt: string;
+  aspectRatioUsed: string;
+  modelUsed: string;
+}
+
+const STYLE_DIRECTIONS: Record<StylePresetName, string> = {
+  "Van Gogh Swirls":
+    "post-impressionist oil painting in the spirit of Vincent van Gogh, swirling cobalt and ultramarine sky currents, luminous cadmium gold highlights, thick expressive impasto brushstrokes, tactile canvas weave",
+  Impressionist:
+    "plein-air impressionist oil painting, broken dabs of shimmering light, soft atmospheric haze, harmonious twilight indigo and warm ochre reflections, delicate brushwork",
+  Cyberpunk:
+    "cinematic rain-slicked futuristic metropolis at night, volumetric neon reflections on wet obsidian asphalt, atmospheric mist, anamorphic lens depth, rich teal and amber rim lighting",
+  "Minimal Gradient":
+    "ultra-clean architectural minimalist color field gradient, velvety matte transitions from midnight cobalt to warm dawn amber, subtle fine film grain, serene negative space",
+  "Anime Landscape":
+    "hand-painted modern Japanese anime background art, breathtaking cumulus clouds catching golden twilight rays, crisp cel-shaded foliage, emotional atmospheric perspective",
+  "Dark OLED":
+    "true obsidian black (#000000) background covering over 65% of the frame for OLED battery efficiency, delicate luminous golden and Prussian-blue light ribbons floating gracefully with high contrast",
+  "Abstract 3D":
+    "sculptural abstract 3D glass and brushed-brass ribbons suspended in deep indigo studio space, soft caustic refractions, octane-style physical lighting, serene minimal geometry",
+  "Photoreal Nature":
+    "National Geographic fine-art landscape photography, medium-format 35mm prime lens, crisp foreground detail, dramatic golden-hour side light, natural atmospheric depth",
+};
+
+/**
+ * Maps any pixel resolution to the closest Gemini-supported aspect ratio
+ * so the client-side smart cropper preserves maximum detail.
+ */
+export function resolveGeminiAspectRatio(
+  width: number,
+  height: number,
+  allowExtendedRatios = false
+): string {
+  const ratio = width / height;
+
+  if (allowExtendedRatios) {
+    if (ratio >= 2.25) return "4:1";
+    if (ratio <= 0.44) return "1:4";
+  }
+
+  const candidates: Array<{ label: string; value: number }> = [
+    { label: "16:9", value: 16 / 9 },
+    { label: "4:3", value: 4 / 3 },
+    { label: "1:1", value: 1 },
+    { label: "3:4", value: 3 / 4 },
+    { label: "9:16", value: 9 / 16 },
+  ];
+
+  let best = candidates[0];
+  let bestDiff = Math.abs(ratio - best.value);
+  for (const c of candidates.slice(1)) {
+    const diff = Math.abs(ratio - c.value);
+    if (diff < bestDiff) {
+      best = c;
+      bestDiff = diff;
+    }
+  }
+  return best.label;
+}
+
+/**
+ * Exponential backoff retry for transient upstream rate limits (429 / 503).
+ */
+async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err: unknown) {
+      lastError = err;
+      const status = extractErrorStatus(err);
+      const isTransient = status === 503 || status === 500 || status === 429;
+      if (!isTransient || attempt === maxAttempts) {
+        throw err;
+      }
+      const delayMs = 700 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 350);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+}
+
+export function extractErrorStatus(err: unknown): number {
+  if (err instanceof GeminiConfigError) return err.status;
+  if (typeof err === "object" && err !== null) {
+    const anyErr = err as Record<string, unknown>;
+    if (typeof anyErr.status === "number") return anyErr.status;
+    if (typeof anyErr.code === "number") return anyErr.code;
+    const msg = String(anyErr.message ?? "");
+    if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) return 429;
+    if (msg.includes("403") || msg.includes("PERMISSION_DENIED")) return 403;
+    if (msg.includes("400") || msg.includes("API_KEY_INVALID")) return 400;
+    if (msg.includes("404") || msg.includes("NOT_FOUND")) return 404;
+    if (msg.includes("503") || msg.includes("UNAVAILABLE")) return 503;
+  }
+  return 500;
+}
+
+export function formatFriendlyGeminiError(err: unknown): { status: number; message: string } {
+  const status = extractErrorStatus(err);
+  const rawMessage = err instanceof Error ? err.message : String(err);
+
+  if (err instanceof GeminiConfigError || status === 400 && rawMessage.includes("API_KEY_INVALID")) {
+    return {
+      status: 400,
+      message:
+        "Your Gemini API key appears missing or invalid. Please check or select your key in Settings > Secrets.",
+    };
+  }
+  if (status === 403 || rawMessage.includes("PERMISSION_DENIED")) {
+    return {
+      status: 403,
+      message:
+        "Gemini API access was denied for this key. Please verify your API key in Settings > Secrets.",
+    };
+  }
+  if (status === 429 || rawMessage.includes("RESOURCE_EXHAUSTED")) {
+    return {
+      status: 429,
+      message:
+        "Image generation reached its rate limit or requires a paid-tier API key. You can wait a moment to retry, or select a billing-enabled key in Settings > Secrets.",
+    };
+  }
+  if (status === 404) {
+    return {
+      status: 404,
+      message: "The requested Gemini model was not found. Please retry with the default image model.",
+    };
+  }
+  return {
+    status: 502,
+    message: rawMessage || "Unable to complete generation right now. Please try again in a moment.",
+  };
+}
+
+/**
+ * Generates a poetic wallpaper idea ("Surprise me") using gemini-4-hydrogen.
+ */
+export async function generateSurpriseIdea(
+  stylePreset: StylePresetName,
+  inspiration?: DailyInspirationData | null
+): Promise<string> {
+  const ai = getGeminiClient();
+  const inspirationLine = inspiration
+    ? `Weave subtle inspiration from today's atmosphere: "${inspiration.blendedSeed}".`
+    : "";
+
+  const response = await withRetry(() =>
+    ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Write one vivid, poetic 1-sentence wallpaper scene idea tailored for the "${stylePreset}" visual style. ${inspirationLine} Keep it original (no copyrighted characters), under 28 words, and evocative for a desktop or phone background. Return only the sentence.`,
+      config: {
+        systemInstruction:
+          "You are a poetic visual director with the soul of Vincent van Gogh. Return only a single clean sentence without quotes or markdown.",
+      },
+    })
+  );
+
+  const text = (response.text ?? "").trim().replace(/^["']|["']$/g, "");
+  return (
+    text ||
+    "A lone stone lighthouse perched above swirling cobalt waves as golden lantern stars bloom across the midnight horizon."
+  );
+}
+
+/**
+ * Rewrites a user's short idea into a rich professional image generation prompt
+ * using gemini-4-hydrogen, enforcing composition, lighting, palette, safe zones, and "no text, no watermark".
+ */
+export async function enhanceWallpaperPrompt(req: EnhanceRequest): Promise<EnhancedPromptResult> {
+  const ai = getGeminiClient();
+  const styleDesc = STYLE_DIRECTIONS[req.stylePreset];
+  const isPortrait = req.targetHeight > req.targetWidth;
+  const isUltrawide = req.targetWidth / req.targetHeight > 2.0;
+
+  const framingGuidance =
+    req.deviceCategory === "android" || isPortrait
+      ? "Vertical mobile wallpaper framing: place the focal subject cleanly in the middle 55% safe zone, leaving calm, uncluttered dark-toned negative space in the top 22% for the lockscreen clock and bottom 16% for navigation icons."
+      : isUltrawide
+      ? "Panoramic ultrawide 21:9 framing: sweeping horizontal composition with balanced left-to-right visual flow and calm open space on the left for desktop icons."
+      : "Widescreen desktop wallpaper framing: balanced rule-of-thirds composition with breathing room along the left edge for desktop shortcut legibility.";
+
+  const inspirationCue =
+    req.blendInspiration && req.inspiration
+      ? `Blend subtle seasonal & live atmospheric mood: ${req.inspiration.blendedSeed}.`
+      : "";
+
+  const response = await withRetry(() =>
+    ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `User idea: "${req.prompt}"
+Target style direction: ${styleDesc}
+Target device: ${req.deviceCategory} (${req.targetWidth}x${req.targetHeight})
+Framing rule: ${framingGuidance}
+${inspirationCue}
+
+Rewrite this into a master-level image generation prompt (60-95 words) specifying subject, composition, lighting, color palette, lens or brushwork texture, and mood. End the prompt with ", no text, no watermark". Also invent a poetic 3-to-5 word artwork title.`,
+      config: {
+        systemInstruction:
+          "You are an expert art director and prompt engineer. Never mention copyrighted brands or characters. Return strict JSON.",
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: {
+              type: Type.STRING,
+              description: "A poetic 3 to 5 word artwork title.",
+            },
+            enhancedPrompt: {
+              type: Type.STRING,
+              description:
+                "Rich professional image prompt ending with ', no text, no watermark'.",
+            },
+          },
+          required: ["title", "enhancedPrompt"],
+        },
+      },
+    })
+  );
+
+  try {
+    const parsed = JSON.parse((response.text ?? "{}").trim()) as Partial<EnhancedPromptResult>;
+    const cleanPrompt = (parsed.enhancedPrompt ?? req.prompt).trim();
+    const ensuredNoWatermark = /no watermark/i.test(cleanPrompt)
+      ? cleanPrompt
+      : `${cleanPrompt}, no text, no watermark`;
+    return {
+      title: (parsed.title ?? "Starlit Horizon").trim().slice(0, 60),
+      enhancedPrompt: ensuredNoWatermark,
+    };
+  } catch {
+    return {
+      title: "Midnight Atelier Study",
+      enhancedPrompt: `${req.prompt}, ${styleDesc}, ${framingGuidance}, dramatic lighting, crisp detail, no text, no watermark`,
+    };
+  }
+}
+
+/**
+ * Generates or varies a wallpaper image via Gemini image models.
+ */
+export async function generateWallpaper(
+  req: GenerateWallpaperRequest
+): Promise<GenerateWallpaperResult> {
+  const ai = getGeminiClient();
+
+  let title = "Nocturne Study";
+  let finalPrompt = req.prompt;
+
+  if (req.autoEnhance) {
+    const enhanced = await enhanceWallpaperPrompt({
+      prompt: req.prompt,
+      stylePreset: req.stylePreset,
+      deviceCategory: req.deviceCategory,
+      targetWidth: req.targetWidth,
+      targetHeight: req.targetHeight,
+      inspiration: req.inspiration,
+      blendInspiration: req.blendInspiration,
+    });
+    title = enhanced.title;
+    finalPrompt = enhanced.enhancedPrompt;
+  } else {
+    const styleDesc = STYLE_DIRECTIONS[req.stylePreset];
+    const safeZone =
+      req.deviceCategory === "android" || req.targetHeight > req.targetWidth
+        ? "centered subject in safe zone away from top clock and bottom navigation bar"
+        : "clean widescreen composition";
+    finalPrompt = `${req.prompt}, ${styleDesc}, ${safeZone}, no text, no watermark`;
+  }
+
+  const useProModel = Boolean(req.highResolutionMode);
+  const model = useProModel ? "gemini-nano-banana-2.1" : "gemini-3.1-flash-lite-image";
+  const aspectRatio = resolveGeminiAspectRatio(req.targetWidth, req.targetHeight, useProModel);
+
+  const parts: Array<
+    { text: string } | { inlineData: { data: string; mimeType: string } }
+  > = [];
+
+  if (req.referenceImageBase64 && req.referenceMimeType) {
+    parts.push({
+      inlineData: {
+        data: req.referenceImageBase64,
+        mimeType: req.referenceMimeType,
+      },
+    });
+    parts.push({
+      text: `${req.variationNote || "Create an artistic new variation inspired by this wallpaper, shifting brushstroke rhythm, sky luminescence, and composition while preserving the core mood."} ${finalPrompt}`,
+    });
+  } else {
+    parts.push({ text: finalPrompt });
+  }
+
+  const imageConfig: Record<string, string> = { aspectRatio };
+  if (useProModel) {
+    imageConfig.imageSize = req.targetWidth >= 3840 || req.targetHeight >= 3120 ? "4K" : "2K";
+  }
+
+  const response = await withRetry(() =>
+    ai.models.generateContent({
+      model,
+      contents: { parts },
+      config: {
+        imageConfig,
+      },
+    })
+  );
+
+  for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+    if (part.inlineData?.data) {
+      const mime = part.inlineData.mimeType ?? "image/png";
+      return {
+        imageDataUrl: `data:${mime};base64,${part.inlineData.data}`,
+        title,
+        enhancedPrompt: finalPrompt,
+        aspectRatioUsed: aspectRatio,
+        modelUsed: model,
+      };
+    }
+  }
+
+  throw new Error(
+    "The image model returned text instead of an image. Try adjusting your prompt slightly and regenerating."
+  );
+}
