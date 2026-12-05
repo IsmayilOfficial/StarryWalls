@@ -414,3 +414,33 @@ export function formatPaletteAsCss(palette: string[], title = "StarryWalls"): st
       : "";
   return `/* ${title} Palette */\n:root {\n${vars}${gradient}\n}`;
 }
+
+/**
+ * Produces a lightweight JPEG data URL thumbnail (default max 512px) for fast
+ * multimodal AI analysis without exceeding payload budgets.
+ */
+export async function encodeImageThumbnailDataUrl(
+  imageUrl: string,
+  maxDim = 512
+): Promise<string | undefined> {
+  try {
+    const img = await loadCachedImage(imageUrl);
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (!w || !h) return undefined;
+
+    const scale = Math.min(1, maxDim / Math.max(w, h));
+    const outW = Math.max(1, Math.round(w * scale));
+    const outH = Math.max(1, Math.round(h * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return undefined;
+    ctx.drawImage(img, 0, 0, outW, outH);
+    return canvas.toDataURL("image/jpeg", 0.78);
+  } catch {
+    return undefined;
+  }
+}

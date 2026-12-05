@@ -97,13 +97,18 @@ export interface WallpaperItem {
   cloudUrl?: string;
   cloudSyncedAt?: string;
   cloudOwnerId?: string;
+  deletedAt?: string;
+  isDailyAuto?: boolean;
 }
 
 export interface DailyAutoConfig {
   enabled: boolean;
   preferredStyle: StylePresetId;
   preferredDeviceId: string;
-  lastRunDate: string | null; // YYYY-MM-DD
+  lastRunDate: string | null; // YYYY-MM-DD (local calendar date)
+  lastWallpaperId?: string | null;
+  totalGeneratedCount?: number;
+  dailyRunHistory?: Record<string, number>;
   blendLiveInspiration: boolean;
 }
 

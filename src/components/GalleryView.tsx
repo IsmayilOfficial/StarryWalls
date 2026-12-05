@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
+  ArrowUpDown,
   Check,
   CheckSquare,
+  ChevronDown,
+  Clock,
   Cloud,
   CloudOff,
   CloudUpload,
@@ -25,20 +29,25 @@ import {
   Tag,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from "lucide-react";
 import { DEFAULT_POST_PROCESS } from "../constants/presets";
+import { requestAutoTagWallpaper } from "../services/api";
 import {
   importLocalImageFile,
   isSupportedImageFile,
 } from "../services/bulkImport";
 import {
   buildSafeFilename,
+  encodeImageThumbnailDataUrl,
   exportWallpaperBlob,
   triggerBlobDownload,
 } from "../services/imageProcessor";
 import {
   DEFAULT_EXPORT_PRESETS,
+  TRASH_RETENTION_DAYS,
+  getRemainingTrashDays,
   loadExportPresets,
   saveExportPresets,
 } from "../services/storage";
@@ -60,6 +69,10 @@ interface GalleryViewProps {
   activeId: string;
   cloudUser: CloudSyncUserSummary | null;
   syncingIds: string[];
+  isLiveSyncConnected: boolean;
+  lastSyncAt: string | null;
+  isManualSyncing: boolean;
+  onManualSyncRefresh: () => Promise<void>;
   onCloudSignIn: () => Promise<void>;
   onCloudSignOut: () => Promise<void>;
   onCloudSync: (item: WallpaperItem) => Promise<string | null>;
@@ -71,12 +84,23 @@ interface GalleryViewProps {
   onRegenerate: (item: WallpaperItem) => void;
   onShare: (item: WallpaperItem) => void;
   onDelete: (id: string) => void;
+  deletedItems: WallpaperItem[];
+  onRestoreDeleted: (id: string) => Promise<void>;
+  onRestoreAllDeleted: () => Promise<void>;
+  onPermanentDelete: (id: string) => Promise<void>;
+  onEmptyDeleted: () => Promise<void>;
   onBatchRename: (updates: Array<{ id: string; title: string }>) => Promise<void>;
-  onBatchTag: (updates: Array<{ id: string; tags: string[] }>) => Promise<void>;
+  onBatchTag: (
+    updates: Array<{ id: string; tags: string[] }>,
+    opts?: { silent?: boolean }
+  ) => Promise<void>;
   onBulkImport: (newItems: WallpaperItem[]) => Promise<void>;
+  autoTagEnabled: boolean;
+  onToggleAutoTag: (enabled: boolean) => void;
 }
 
 type GalleryFilter = "all" | "favorites" | "desktop" | "mobile";
+type GallerySort = "newest" | "oldest" | "title-asc" | "title-desc" | "favorites";
 type RenameMode = "series" | "affix" | "individual";
 type BulkActionTab = "rename" | "tag";
 type TagOpMode = "add" | "remove" | "replace";
@@ -99,11 +123,23 @@ function parseTagInput(raw: string): string[] {
   return Array.from(new Set(parts));
 }
 
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function GalleryView({
   items,
   activeId,
   cloudUser,
   syncingIds,
+  isLiveSyncConnected,
+  lastSyncAt,
+  isManualSyncing,
+  onManualSyncRefresh,
   onCloudSignIn,
   onCloudSignOut,
   onCloudSync,
@@ -115,15 +151,35 @@ export function GalleryView({
   onRegenerate,
   onShare,
   onDelete,
+  deletedItems,
+  onRestoreDeleted,
+  onRestoreAllDeleted,
+  onPermanentDelete,
+  onEmptyDeleted,
   onBatchRename,
   onBatchTag,
   onBulkImport,
+  autoTagEnabled,
+  onToggleAutoTag,
 }: GalleryViewProps) {
   const [filter, setFilter] = useState<GalleryFilter>("all");
+  const [sortBy, setSortBy] = useState<GallerySort>("newest");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [exportedId, setExportedId] = useState<string | null>(null);
+  const [exportMenuItemId, setExportMenuItemId] = useState<string | null>(null);
+  const [jpegQuickQuality, setJpegQuickQuality] = useState<number>(0.85);
   const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
+
+  // AI Auto-Tag state
+  const [autoTaggingIds, setAutoTaggingIds] = useState<string[]>([]);
+  const [batchAutoTagProgress, setBatchAutoTagProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const autoAttemptedIdsRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
 
   // Multi-select & Batch Rename / Tag state
   const [selectMode, setSelectMode] = useState(false);
@@ -161,9 +217,163 @@ export function GalleryView({
   const [recentImports, setRecentImports] = useState<WallpaperItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Recently Deleted state
+  const [recentlyDeletedOpen, setRecentlyDeletedOpen] = useState(false);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [trashBusyId, setTrashBusyId] = useState<string | null>(null);
+  const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
+
   useEffect(() => {
     saveExportPresets(exportPresets);
   }, [exportPresets]);
+
+  useEffect(() => {
+    if (!exportMenuItemId) return;
+    function handleCloseExportMenu(e: MouseEvent | KeyboardEvent) {
+      if (e instanceof KeyboardEvent) {
+        if (e.key === "Escape") setExportMenuItemId(null);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target && !target.closest("[data-quick-export-menu]")) {
+        setExportMenuItemId(null);
+      }
+    }
+    document.addEventListener("mousedown", handleCloseExportMenu);
+    window.addEventListener("keydown", handleCloseExportMenu);
+    return () => {
+      document.removeEventListener("mousedown", handleCloseExportMenu);
+      window.removeEventListener("keydown", handleCloseExportMenu);
+    };
+  }, [exportMenuItemId]);
+
+  // Poll local IndexedDB & cloud updates periodically while GalleryView is visible
+  useEffect(() => {
+    isMountedRef.current = true;
+    void onManualSyncRefresh();
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void onManualSyncRefresh();
+      }
+    }, 8000);
+    return () => {
+      isMountedRef.current = false;
+      window.clearInterval(intervalId);
+    };
+  }, [onManualSyncRefresh]);
+
+  const untaggedItems = useMemo(
+    () => items.filter((item) => !item.tags || item.tags.length === 0),
+    [items]
+  );
+
+  async function runAutoTagForItems(
+    targetItems: WallpaperItem[],
+    opts?: { silent?: boolean }
+  ) {
+    if (targetItems.length === 0) return;
+    const isBatch = targetItems.length > 1;
+    if (isBatch) {
+      setBatchAutoTagProgress({ done: 0, total: targetItems.length });
+    }
+    if (!opts?.silent) {
+      setRenameFeedback(null);
+    }
+
+    let taggedCount = 0;
+    let lastAppliedTags: string[] = [];
+    let lastError: string | null = null;
+
+    for (let idx = 0; idx < targetItems.length; idx++) {
+      if (!isMountedRef.current) break;
+      const item = targetItems[idx];
+      autoAttemptedIdsRef.current.add(item.id);
+      setAutoTaggingIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
+
+      try {
+        const thumbnailDataUrl = await encodeImageThumbnailDataUrl(item.imageUrl, 512);
+        const { tags } = await requestAutoTagWallpaper({
+          title: item.title,
+          prompt: item.prompt,
+          enhancedPrompt: item.enhancedPrompt,
+          stylePreset: item.stylePreset,
+          deviceCategory: item.deviceCategory,
+          palette: item.palette,
+          imageDataUrl: thumbnailDataUrl,
+        });
+
+        if (tags.length > 0 && isMountedRef.current) {
+          await onBatchTag([{ id: item.id, tags }], { silent: opts?.silent || isBatch });
+          taggedCount += 1;
+          lastAppliedTags = tags;
+        }
+      } catch (err) {
+        lastError =
+          err instanceof Error
+            ? err.message
+            : `Could not auto-tag "${item.title}" right now.`;
+      } finally {
+        if (isMountedRef.current) {
+          setAutoTaggingIds((prev) => prev.filter((id) => id !== item.id));
+          if (isBatch) {
+            setBatchAutoTagProgress({ done: idx + 1, total: targetItems.length });
+          }
+        }
+      }
+    }
+
+    if (!isMountedRef.current) return;
+    if (isBatch) {
+      setBatchAutoTagProgress(null);
+    }
+
+    if (!opts?.silent) {
+      if (taggedCount > 0) {
+        if (targetItems.length === 1) {
+          setRenameFeedback(
+            `AI Auto-Tagged "${targetItems[0].title}": ${lastAppliedTags
+              .map((t) => `#${t}`)
+              .join(" ")}`
+          );
+        } else {
+          setRenameFeedback(
+            `AI Auto-Tagged ${taggedCount} of ${targetItems.length} wallpapers with descriptive search labels.`
+          );
+        }
+      } else if (lastError) {
+        setRenameFeedback(lastError);
+      } else {
+        setRenameFeedback("No new tags were returned for the selected artwork.");
+      }
+    }
+  }
+
+  // Automatically analyze newly generated untagged wallpapers when Auto-Tag New is active
+  useEffect(() => {
+    if (!autoTagEnabled || batchAutoTagProgress || autoTaggingIds.length > 0) return;
+    const pendingNew = items.filter(
+      (item) =>
+        !item.isCurated &&
+        (!item.tags || item.tags.length === 0) &&
+        !autoAttemptedIdsRef.current.has(item.id)
+    );
+    if (pendingNew.length === 0) return;
+    void runAutoTagForItems(pendingNew.slice(0, 3), { silent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, autoTagEnabled, batchAutoTagProgress, autoTaggingIds.length]);
+
+  const formattedLastSync = useMemo(() => {
+    if (!lastSyncAt) return null;
+    try {
+      return new Date(lastSyncAt).toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    } catch {
+      return null;
+    }
+  }, [lastSyncAt]);
 
   function getActivePresetForCategory(category: DeviceCategory): ExportPreset {
     const activeMatch = exportPresets.find(
@@ -269,26 +479,55 @@ export function GalleryView({
   }, [items]);
 
   const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase().replace(/^#/, "");
-    return items.filter((item) => {
+    const rawTokens = searchQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    const matching = items.filter((item) => {
       if (filter === "favorites" && !item.favorite) return false;
       if (filter === "desktop" && item.targetWidth < item.targetHeight) return false;
       if (filter === "mobile" && item.targetHeight <= item.targetWidth) return false;
       if (activeTagFilter && !(item.tags ?? []).includes(activeTagFilter)) {
         return false;
       }
-      if (q) {
-        const haystacks = [
-          item.title.toLowerCase(),
-          item.stylePreset.toLowerCase(),
-          item.prompt.toLowerCase(),
-          ...(item.tags ?? []).map((t) => t.toLowerCase()),
-        ];
-        if (!haystacks.some((h) => h.includes(q))) return false;
+      if (rawTokens.length > 0) {
+        const lowerTitle = item.title.toLowerCase();
+        const lowerTags = (item.tags ?? []).map((t) => t.toLowerCase());
+        const matchesAllTokens = rawTokens.every((rawToken) => {
+          if (rawToken.startsWith("#")) {
+            const tagToken = rawToken.slice(1);
+            if (!tagToken) return lowerTags.length > 0;
+            return lowerTags.some((tag) => tag.includes(tagToken));
+          }
+          return (
+            lowerTitle.includes(rawToken) ||
+            lowerTags.some((tag) => tag.includes(rawToken))
+          );
+        });
+        if (!matchesAllTokens) return false;
       }
       return true;
     });
-  }, [items, filter, activeTagFilter, searchQuery]);
+
+    const sorted = [...matching];
+    sorted.sort((a, b) => {
+      if (sortBy === "oldest") {
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      }
+      if (sortBy === "title-asc") {
+        return a.title.localeCompare(b.title);
+      }
+      if (sortBy === "title-desc") {
+        return b.title.localeCompare(a.title);
+      }
+      if (sortBy === "favorites") {
+        if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+    return sorted;
+  }, [items, filter, activeTagFilter, searchQuery, sortBy]);
 
   const selectedItems = useMemo(
     () => items.filter((item) => selectedIds.includes(item.id)),
@@ -374,6 +613,8 @@ export function GalleryView({
       if (next) {
         setExportPresetsOpen(false);
         setBulkImportOpen(false);
+        setRecentlyDeletedOpen(false);
+        setConfirmEmptyTrash(false);
       } else {
         setSelectedIds([]);
       }
@@ -389,6 +630,8 @@ export function GalleryView({
         setSelectMode(false);
         setSelectedIds([]);
         setBulkImportOpen(false);
+        setRecentlyDeletedOpen(false);
+        setConfirmEmptyTrash(false);
       }
       setRenameFeedback(null);
       return next;
@@ -402,10 +645,80 @@ export function GalleryView({
         setSelectMode(false);
         setSelectedIds([]);
         setExportPresetsOpen(false);
+        setRecentlyDeletedOpen(false);
+        setConfirmEmptyTrash(false);
       }
       setRenameFeedback(null);
       return next;
     });
+  }
+
+  function toggleRecentlyDeletedPanel() {
+    setRecentlyDeletedOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setSelectMode(false);
+        setSelectedIds([]);
+        setExportPresetsOpen(false);
+        setBulkImportOpen(false);
+      }
+      setConfirmEmptyTrash(false);
+      setRenameFeedback(null);
+      return next;
+    });
+  }
+
+  async function handleRestoreSingle(item: WallpaperItem) {
+    if (trashBusyId || isEmptyingTrash) return;
+    setTrashBusyId(item.id);
+    try {
+      await onRestoreDeleted(item.id);
+      setRenameFeedback(`Restored "${item.title}" to your gallery.`);
+    } finally {
+      setTrashBusyId(null);
+    }
+  }
+
+  async function handlePermanentDeleteSingle(item: WallpaperItem) {
+    if (trashBusyId || isEmptyingTrash) return;
+    setTrashBusyId(item.id);
+    try {
+      await onPermanentDelete(item.id);
+      setConfirmEmptyTrash(false);
+      setRenameFeedback(`Permanently deleted "${item.title}".`);
+    } finally {
+      setTrashBusyId(null);
+    }
+  }
+
+  async function handleRestoreAllTrash() {
+    if (deletedItems.length === 0 || isEmptyingTrash) return;
+    setIsEmptyingTrash(true);
+    try {
+      const count = deletedItems.length;
+      await onRestoreAllDeleted();
+      setConfirmEmptyTrash(false);
+      setRenameFeedback(
+        `Restored all ${count} wallpaper${count === 1 ? "" : "s"} to your gallery.`
+      );
+    } finally {
+      setIsEmptyingTrash(false);
+    }
+  }
+
+  async function handleConfirmEmptyTrash() {
+    if (deletedItems.length === 0 || isEmptyingTrash) return;
+    setIsEmptyingTrash(true);
+    try {
+      const count = deletedItems.length;
+      await onEmptyDeleted();
+      setConfirmEmptyTrash(false);
+      setRenameFeedback(
+        `Emptied Recently Deleted (${count} wallpaper${count === 1 ? "" : "s"} permanently removed).`
+      );
+    } finally {
+      setIsEmptyingTrash(false);
+    }
   }
 
   async function processBulkFiles(fileList: FileList | File[]) {
@@ -538,27 +851,55 @@ export function GalleryView({
     }
   }
 
-  async function handleQuickDownload(item: WallpaperItem) {
+  async function handleQuickDownload(
+    item: WallpaperItem,
+    overrideFormat?: ExportFormat,
+    overrideQuality?: number
+  ) {
     setDownloadingId(item.id);
+    setExportMenuItemId(null);
     const preset = getActivePresetForCategory(item.deviceCategory);
+    const usedFormat: ExportFormat = overrideFormat ?? preset.format;
+    const usedQuality =
+      usedFormat === "png"
+        ? 1
+        : typeof overrideQuality === "number"
+          ? overrideQuality
+          : overrideFormat
+            ? overrideFormat === "jpeg"
+              ? jpegQuickQuality
+              : 0.9
+            : preset.quality;
+
     try {
       const blob = await exportWallpaperBlob(
         item.imageUrl,
         item.targetWidth,
         item.targetHeight,
         DEFAULT_POST_PROCESS,
-        preset.format,
-        preset.quality
+        usedFormat,
+        usedQuality
       );
       triggerBlobDownload(
         blob,
-        buildSafeFilename(item.title, item.targetWidth, item.targetHeight, preset.format)
+        buildSafeFilename(item.title, item.targetWidth, item.targetHeight, usedFormat)
       );
-      const fmtLabel = preset.format === "jpeg" ? "JPG" : preset.format.toUpperCase();
+      const fmtLabel = usedFormat === "jpeg" ? "JPEG" : usedFormat.toUpperCase();
       const qualityNote =
-        preset.format === "png" ? "Lossless" : `${Math.round(preset.quality * 100)}% quality`;
+        usedFormat === "png" ? "Lossless" : `${Math.round(usedQuality * 100)}% quality`;
+      const sizeLabel = formatFileSize(blob.size);
+      setExportedId(item.id);
+      setTimeout(() => {
+        setExportedId((curr) => (curr === item.id ? null : curr));
+      }, 1800);
       setRenameFeedback(
-        `Exported "${item.title}" using "${preset.name}" (${fmtLabel} · ${qualityNote}).`
+        overrideFormat
+          ? `Downloaded "${item.title}" as ${fmtLabel} (${item.targetWidth}×${item.targetHeight} · ${qualityNote} · ${sizeLabel}).`
+          : `Quick exported "${item.title}" using "${preset.name}" (${fmtLabel} · ${qualityNote} · ${sizeLabel}).`
+      );
+    } catch (err) {
+      setRenameFeedback(
+        err instanceof Error ? err.message : `Could not export "${item.title}" right now.`
       );
     } finally {
       setDownloadingId(null);
@@ -609,7 +950,7 @@ export function GalleryView({
           <p className="mt-1 text-sm text-slate-600 dark:text-blue-200/75">
             Your generated wallpapers and curated night-sky studies, cached locally and ready for permanent cloud sharing.
           </p>
-          <div className="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
             {cloudUser ? (
               <>
                 <span className="inline-flex items-center gap-1.5 font-medium text-blue-900 dark:text-amber-200">
@@ -638,6 +979,27 @@ export function GalleryView({
                 <span>Sign in with Google to sync &amp; generate permanent public URLs</span>
               </button>
             )}
+
+            <span aria-hidden="true" className="text-slate-300 dark:text-blue-300/25">
+              ·
+            </span>
+            <span className="text-slate-500 dark:text-blue-200/70">
+              {isLiveSyncConnected
+                ? "Firestore live listener active"
+                : "Cross-session polling active"}
+              {formattedLastSync ? ` · Updated ${formattedLastSync}` : ""}
+            </span>
+            <button
+              type="button"
+              disabled={isManualSyncing}
+              onClick={() => void onManualSyncRefresh()}
+              className="inline-flex items-center gap-1 font-semibold text-blue-800 dark:text-amber-300 hover:underline disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${isManualSyncing ? "animate-spin" : ""}`}
+              />
+              <span>{isManualSyncing ? "Syncing..." : "Sync now"}</span>
+            </button>
           </div>
         </div>
 
@@ -723,31 +1085,121 @@ export function GalleryView({
               </>
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleAutoTag(!autoTagEnabled)}
+            aria-pressed={autoTagEnabled}
+            title="Automatically analyze prompt and artwork with Gemini to apply descriptive tags on newly generated wallpapers"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+              autoTagEnabled
+                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
+            }`}
+          >
+            <Wand2 className="h-3.5 w-3.5" />
+            <span>Auto-Tag: {autoTagEnabled ? "On" : "Off"}</span>
+          </button>
+
+          {untaggedItems.length > 0 && (
+            <button
+              type="button"
+              disabled={batchAutoTagProgress !== null}
+              onClick={() => void runAutoTagForItems(untaggedItems)}
+              title="Use Gemini AI to analyze untagged wallpapers and apply descriptive tags"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 dark:bg-amber-400 px-3.5 py-2 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              <Wand2 className={`h-3.5 w-3.5 ${batchAutoTagProgress ? "animate-pulse" : ""}`} />
+              <span>
+                {batchAutoTagProgress
+                  ? `Auto-Tagging ${batchAutoTagProgress.done}/${batchAutoTagProgress.total}...`
+                  : `Auto-Tag Untagged (${untaggedItems.length})`}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleRecentlyDeletedPanel}
+            aria-pressed={recentlyDeletedOpen}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+              recentlyDeletedOpen
+                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
+            }`}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>
+              Recently Deleted{deletedItems.length > 0 ? ` (${deletedItems.length})` : ""}
+            </span>
+          </button>
         </div>
       </div>
 
-      {/* Search & Tag Filter Bar */}
+      {/* Search, Sort & Tag Filter Bar */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 dark:text-blue-200/55" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by title, style, prompt, or #tag..."
-            aria-label="Search wallpapers by title, style, prompt, or tag"
-            className="w-full rounded-xl border border-slate-200 dark:border-blue-300/20 bg-white/90 dark:bg-[#0c1738] pl-9 pr-8 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-blue-200/45 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+        <div className="flex flex-1 flex-wrap items-center gap-2.5 min-w-[260px]">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 dark:text-blue-200/55" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery("");
+                }
+              }}
+              placeholder="Search wallpapers by title or #tags..."
+              aria-label="Search wallpapers by title or tags"
+              className="w-full rounded-xl border border-slate-200 dark:border-blue-300/20 bg-white/90 dark:bg-[#0c1738] pl-9 pr-24 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-blue-200/45 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:focus:ring-amber-400/20"
+            />
+            {searchQuery && (
+              <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                <span className="font-mono-spec text-[10px] font-semibold text-slate-500 dark:text-blue-200/75">
+                  {filtered.length}/{items.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear search"
+                  className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-blue-300/20 bg-white/90 dark:bg-[#0c1738] px-2.5 py-1.5">
+            <ArrowUpDown className="h-3.5 w-3.5 text-slate-500 dark:text-amber-400 shrink-0" />
+            <label htmlFor="gallery-sort-select" className="sr-only">
+              Sort wallpapers
+            </label>
+            <select
+              id="gallery-sort-select"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as GallerySort)}
+              className="bg-transparent text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer"
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+              <option value="newest" className="bg-white dark:bg-[#0c1738]">
+                Newest first
+              </option>
+              <option value="oldest" className="bg-white dark:bg-[#0c1738]">
+                Oldest first
+              </option>
+              <option value="title-asc" className="bg-white dark:bg-[#0c1738]">
+                Title (A–Z)
+              </option>
+              <option value="title-desc" className="bg-white dark:bg-[#0c1738]">
+                Title (Z–A)
+              </option>
+              <option value="favorites" className="bg-white dark:bg-[#0c1738]">
+                Favorites first
+              </option>
+            </select>
+          </div>
         </div>
 
         {allLibraryTags.length > 0 && (
@@ -1347,19 +1799,39 @@ export function GalleryView({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  disabled={!canApplyTags || isTagging}
-                  onClick={handleApplyBatchTag}
-                  className="inline-flex items-center gap-2 rounded-xl bg-blue-900 dark:bg-amber-400 px-4 py-2.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Tag className="h-4 w-4" />
-                  <span>
-                    {isTagging
-                      ? "Saving Labels..."
-                      : `Apply Tags (${selectedItems.length})`}
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      selectedItems.length === 0 ||
+                      batchAutoTagProgress !== null ||
+                      isTagging
+                    }
+                    onClick={() => void runAutoTagForItems(selectedItems)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-blue-800/35 dark:border-amber-400/40 bg-blue-50 dark:bg-[#172a61] px-4 py-2.5 text-xs font-bold text-blue-950 dark:text-amber-200 hover:bg-blue-100 dark:hover:bg-[#1d3478] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Wand2 className="h-4 w-4" />
+                    <span>
+                      {batchAutoTagProgress
+                        ? `Auto-Tagging ${batchAutoTagProgress.done}/${batchAutoTagProgress.total}...`
+                        : `AI Auto-Tag (${selectedItems.length})`}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!canApplyTags || isTagging}
+                    onClick={handleApplyBatchTag}
+                    className="inline-flex items-center gap-2 rounded-xl bg-blue-900 dark:bg-amber-400 px-4 py-2.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Tag className="h-4 w-4" />
+                    <span>
+                      {isTagging
+                        ? "Saving Labels..."
+                        : `Apply Tags (${selectedItems.length})`}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
@@ -1491,286 +1963,781 @@ export function GalleryView({
         </div>
       )}
 
-      {filtered.length === 0 ? (
-        <div className="mt-10 rounded-2xl border border-slate-200 dark:border-blue-300/15 bg-white/70 dark:bg-[#0c1738]/70 p-12 text-center">
-          <p className="font-display text-lg font-semibold text-slate-800 dark:text-amber-100">
-            No wallpapers in this view yet
-          </p>
-          <p className="mt-1 text-sm text-slate-500 dark:text-blue-200/70">
-            Star your favorite skies or paint a new scene in the Studio.
-          </p>
-        </div>
-      ) : (
-        <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((item) => {
-            const isSelected = item.id === activeId;
-            const isChecked = selectedIds.includes(item.id);
-            const activeExportPreset = getActivePresetForCategory(item.deviceCategory);
-            const exportFmtLabel =
-              activeExportPreset.format === "jpeg"
-                ? "JPG"
-                : activeExportPreset.format.toUpperCase();
-            return (
-              <article
-                key={item.id}
-                className={`group flex flex-col overflow-hidden rounded-2xl border transition-all duration-150 bg-white dark:bg-[#0c1738] ${
-                  selectMode && isChecked
-                    ? "border-amber-500 dark:border-amber-400 ring-2 ring-amber-400/35 shadow-md"
-                    : isSelected
-                    ? "border-blue-800 dark:border-amber-400 shadow-md"
-                    : "border-slate-200 dark:border-blue-300/15 hover:border-slate-300 dark:hover:border-blue-300/35"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    selectMode ? toggleItemSelected(item) : onSelectInStudio(item)
-                  }
-                  className="relative aspect-[16/10] w-full overflow-hidden bg-gradient-to-br from-[#0e1f4d] to-[#060d24] text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-                >
-                  <img
-                    src={item.imageUrl}
-                    alt={item.title}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                  />
+      <MotionConfig reducedMotion="user">
+        {/* Recently Deleted Workbench */}
+        {recentlyDeletedOpen && (
+          <section
+            aria-label="Recently Deleted wallpapers"
+            className="mt-5 rounded-2xl border border-slate-200 dark:border-blue-300/20 bg-white/95 dark:bg-[#0c1738]/95 p-5 shadow-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 dark:border-blue-300/12 pb-3.5">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-amber-50">
+                  Recently Deleted ({deletedItems.length})
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-blue-200/75">
+                  Removed wallpapers remain recoverable for {TRASH_RETENTION_DAYS} days before automatic permanent removal.
+                </p>
+              </div>
 
-                  {selectMode && (
-                    <span
-                      aria-hidden="true"
-                      className={`absolute top-3 left-3 inline-flex h-7 w-7 items-center justify-center rounded-lg backdrop-blur-sm transition-colors ${
-                        isChecked
-                          ? "bg-amber-400 text-[#071029]"
-                          : "bg-slate-950/65 text-white/85"
-                      }`}
-                    >
-                      {isChecked ? (
-                        <CheckSquare className="h-4 w-4" />
-                      ) : (
-                        <Square className="h-4 w-4" />
-                      )}
-                    </span>
-                  )}
-                </button>
-
-                <div className="flex flex-1 flex-col justify-between gap-3 p-4">
-                  <div>
-                    <h3 className="font-display text-lg font-bold text-slate-900 dark:text-amber-50 truncate">
-                      {item.title}
-                    </h3>
-                    <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-blue-200/70">
-                      <span>{item.stylePreset}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-spec">
-                        {item.targetWidth}×{item.targetHeight}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-spec">
-                        {exportFmtLabel}
-                        {activeExportPreset.format !== "png"
-                          ? ` ${Math.round(activeExportPreset.quality * 100)}%`
-                          : ""}
-                      </span>
-                      {item.cloudUrl && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-blue-800 dark:text-amber-300 font-semibold">
-                            Cloud Synced
-                          </span>
-                        </>
-                      )}
-                    </p>
-                    {item.tags && item.tags.length > 0 && (
-                      <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                        {item.tags.map((tag) => {
-                          const isFilterActive = activeTagFilter === tag;
-                          return (
-                            <button
-                              key={tag}
-                              type="button"
-                              onClick={() =>
-                                setActiveTagFilter(isFilterActive ? null : tag)
-                              }
-                              title={`Filter gallery by #${tag}`}
-                              className={`text-[11px] font-semibold transition-colors cursor-pointer ${
-                                isFilterActive
-                                  ? "text-amber-600 dark:text-amber-300 underline"
-                                  : "text-blue-800/85 dark:text-amber-300/85 hover:underline"
-                              }`}
-                            >
-                              #{tag}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Cloud Sync & Permanent Public URL Box */}
-                  {item.cloudUrl ? (
-                    <div className="rounded-xl border border-blue-700/20 dark:border-amber-400/25 bg-blue-50/55 dark:bg-[#081028] p-2.5 flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-950 dark:text-amber-200">
-                          <Cloud className="h-3 w-3 text-amber-500 dark:text-amber-400" />
-                          <span>Permanent Public Link</span>
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleCopyCloudLink(item)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-2 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            {copiedLinkId === item.id ? (
-                              <Check className="h-3 w-3 text-amber-500" />
-                            ) : (
-                              <Copy className="h-3 w-3 text-blue-700 dark:text-amber-400" />
-                            )}
-                            <span>{copiedLinkId === item.id ? "Copied" : "Copy URL"}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenPublicLink(item)}
-                            title="Open permanent public wallpaper page"
-                            aria-label={`Open public page for ${item.title}`}
-                            className="rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] p-1 text-slate-700 dark:text-slate-200 hover:border-amber-500/60 transition-colors cursor-pointer"
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void onUnsyncCloud(item)}
-                            disabled={syncingIds.includes(item.id)}
-                            title="Remove permanent public link from cloud"
-                            aria-label={`Remove cloud link for ${item.title}`}
-                            className="rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] p-1 text-slate-500 hover:text-rose-500 transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            <CloudOff className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                      <input
-                        type="text"
-                        readOnly
-                        aria-label={`Permanent URL for ${item.title}`}
-                        value={item.cloudUrl}
-                        onFocus={(e) => e.currentTarget.select()}
-                        className="w-full rounded-md border border-slate-200/80 dark:border-blue-300/15 bg-white/90 dark:bg-[#0c1738] px-2 py-1 font-mono-spec text-[10px] text-slate-700 dark:text-blue-100/85 focus:outline-none"
-                      />
-                    </div>
-                  ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {deletedItems.length > 0 && (
+                  <>
                     <button
                       type="button"
-                      disabled={syncingIds.includes(item.id)}
-                      onClick={() => void handleCardCloudSync(item)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#09122e] px-3 py-2 text-xs font-semibold text-blue-900 dark:text-amber-200 hover:border-blue-700/40 dark:hover:border-amber-400/50 transition-colors cursor-pointer disabled:opacity-50"
+                      disabled={isEmptyingTrash || trashBusyId !== null}
+                      onClick={() => void handleRestoreAllTrash()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-800/30 dark:border-amber-400/35 bg-blue-50/70 dark:bg-[#172a61] px-3 py-1.5 text-xs font-semibold text-blue-950 dark:text-amber-200 hover:bg-blue-100 dark:hover:bg-[#1c3373] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <CloudUpload className="h-3.5 w-3.5" />
-                      <span>
-                        {syncingIds.includes(item.id)
-                          ? "Syncing to Cloud..."
-                          : "Cloud Sync & Get Public URL"}
-                      </span>
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Restore All</span>
                     </button>
-                  )}
 
-                  <div className="flex items-center justify-between gap-2 border-t border-slate-100 dark:border-blue-300/10 pt-3">
-                    {selectMode ? (
-                      <button
-                        type="button"
-                        onClick={() => toggleItemSelected(item)}
-                        className="text-xs font-semibold text-blue-900 dark:text-amber-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {isChecked ? "Deselect" : "Select"}
-                      </button>
+                    {confirmEmptyTrash ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isEmptyingTrash}
+                          onClick={() => void handleConfirmEmptyTrash()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>
+                            {isEmptyingTrash
+                              ? "Emptying..."
+                              : `Confirm Empty (${deletedItems.length})`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isEmptyingTrash}
+                          onClick={() => setConfirmEmptyTrash(false)}
+                          className="rounded-lg border border-slate-200 dark:border-blue-300/20 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#13224f] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     ) : (
                       <button
                         type="button"
-                        onClick={() => onSelectInStudio(item)}
-                        className="text-xs font-semibold text-blue-900 dark:text-amber-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                        disabled={isEmptyingTrash || trashBusyId !== null}
+                        onClick={() => setConfirmEmptyTrash(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-400/30 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        Open in Studio
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Empty Trash</span>
                       </button>
                     )}
+                  </>
+                )}
 
-                    <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecentlyDeletedOpen(false);
+                    setConfirmEmptyTrash(false);
+                  }}
+                  aria-label="Close recently deleted panel"
+                  className="rounded-lg border border-slate-200 dark:border-blue-300/20 p-1.5 text-slate-500 hover:text-slate-900 dark:text-blue-200/75 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {deletedItems.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-dashed border-slate-200 dark:border-blue-300/15 bg-slate-50/75 dark:bg-[#081028] px-6 py-8 text-center">
+                <p className="text-sm font-semibold text-slate-800 dark:text-amber-100">
+                  Recently Deleted is empty
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-blue-200/70">
+                  When you delete a wallpaper from your gallery, it stays recoverable here for {TRASH_RETENTION_DAYS} days.
+                </p>
+              </div>
+            ) : (
+              <motion.div
+                layout
+                className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+              >
+                <AnimatePresence mode="popLayout">
+                  {deletedItems.map((item) => {
+                    const daysLeft = getRemainingTrashDays(item.deletedAt);
+                    const isUrgent = daysLeft <= 3;
+                    const busy = trashBusyId === item.id || isEmptyingTrash;
+                    const deletedLabel = item.deletedAt
+                      ? new Date(item.deletedAt).toLocaleDateString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                        })
+                      : "Recently";
+
+                    return (
+                      <motion.article
+                        key={item.id}
+                        layout="position"
+                        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.94, y: -8 }}
+                        transition={{
+                          layout: { type: "spring", stiffness: 380, damping: 32 },
+                          opacity: { duration: 0.16 },
+                          scale: { duration: 0.18 },
+                        }}
+                        className="flex flex-col overflow-hidden rounded-xl border border-slate-200 dark:border-blue-300/15 bg-slate-50/70 dark:bg-[#081028] transition-colors duration-150"
+                      >
+                        <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-900">
+                          <img
+                            src={item.imageUrl}
+                            alt={item.title}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover opacity-85"
+                          />
+                        </div>
+
+                        <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
+                          <div>
+                            <h3 className="font-display text-base font-bold text-slate-900 dark:text-amber-50 truncate">
+                              {item.title}
+                            </h3>
+                            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-blue-200/70">
+                              <span>{item.stylePreset}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-spec">
+                                {item.targetWidth}×{item.targetHeight}
+                              </span>
+                            </p>
+                            <p
+                              className={`mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold ${
+                                isUrgent
+                                  ? "text-rose-600 dark:text-rose-300"
+                                  : "text-amber-700 dark:text-amber-300"
+                              }`}
+                            >
+                              <Clock className="h-3 w-3 shrink-0" />
+                              <span>
+                                {daysLeft === 0
+                                  ? "Expires today"
+                                  : `${daysLeft} day${daysLeft === 1 ? "" : "s"} left`}
+                              </span>
+                              <span
+                                aria-hidden="true"
+                                className="text-slate-400 dark:text-blue-300/35"
+                              >
+                                ·
+                              </span>
+                              <span className="font-normal text-slate-500 dark:text-blue-200/65">
+                                Deleted {deletedLabel}
+                              </span>
+                            </p>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-blue-300/10 pt-2.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRestoreSingle(item)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-900 dark:bg-amber-400 px-3 py-1.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-50 transition-colors cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>Restore</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handlePermanentDeleteSingle(item)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-blue-300/20 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:border-rose-300 hover:text-rose-600 dark:hover:border-rose-400/40 dark:hover:text-rose-300 disabled:opacity-50 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete Forever</span>
+                            </button>
+                          </div>
+                        </div>
+                      </motion.article>
+                    );
+                  })}
+                </AnimatePresence>
+              </motion.div>
+            )}
+          </section>
+        )}
+
+        {filtered.length === 0 ? (
+          <motion.div
+            key="empty-gallery-state"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2 }}
+            className="mt-10 rounded-2xl border border-slate-200 dark:border-blue-300/15 bg-white/70 dark:bg-[#0c1738]/70 p-12 text-center"
+          >
+            {searchQuery.trim() || activeTagFilter || filter !== "all" ? (
+              <>
+                <p className="font-display text-lg font-semibold text-slate-800 dark:text-amber-100">
+                  No matching wallpapers found
+                </p>
+                <p className="mt-1 text-sm text-slate-500 dark:text-blue-200/70">
+                  {searchQuery.trim()
+                    ? `No titles or tags match "${searchQuery.trim()}".`
+                    : "Try switching filters or clearing the selected tag."}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setActiveTagFilter(null);
+                    setFilter("all");
+                  }}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-blue-300/25 bg-white dark:bg-[#13224f] px-4 py-2 text-xs font-semibold text-slate-800 dark:text-amber-200 hover:border-amber-400/60 transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Clear search &amp; filters</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="font-display text-lg font-semibold text-slate-800 dark:text-amber-100">
+                  No wallpapers in this view yet
+                </p>
+                <p className="mt-1 text-sm text-slate-500 dark:text-blue-200/70">
+                  Star your favorite skies or paint a new scene in the Studio.
+                </p>
+              </>
+            )}
+          </motion.div>
+        ) : (
+          <motion.div
+            layout
+            className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3"
+          >
+            <AnimatePresence mode="popLayout">
+              {filtered.map((item) => {
+                const isSelected = item.id === activeId;
+                const isChecked = selectedIds.includes(item.id);
+                const activeExportPreset = getActivePresetForCategory(item.deviceCategory);
+                const exportFmtLabel =
+                  activeExportPreset.format === "jpeg"
+                    ? "JPG"
+                    : activeExportPreset.format.toUpperCase();
+                return (
+                  <motion.article
+                    key={item.id}
+                    layout="position"
+                    initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.94, y: -8 }}
+                    transition={{
+                      layout: { type: "spring", stiffness: 380, damping: 32 },
+                      opacity: { duration: 0.18 },
+                      scale: { duration: 0.2 },
+                      y: { duration: 0.2 },
+                    }}
+                    className={`group flex flex-col overflow-hidden rounded-2xl border transition-colors duration-150 bg-white dark:bg-[#0c1738] ${
+                      selectMode && isChecked
+                        ? "border-amber-500 dark:border-amber-400 ring-2 ring-amber-400/35 shadow-md"
+                        : isSelected
+                        ? "border-blue-800 dark:border-amber-400 shadow-md"
+                        : "border-slate-200 dark:border-blue-300/15 hover:border-slate-300 dark:hover:border-blue-300/35"
+                    }`}
+                  >
+                    <div className="relative aspect-[16/10] w-full overflow-hidden bg-gradient-to-br from-[#0e1f4d] to-[#060d24]">
                       <button
                         type="button"
-                        onClick={() => onToggleFavorite(item.id)}
-                        aria-label={item.favorite ? "Remove from favorites" : "Add to favorites"}
-                        className={`rounded-lg p-1.5 transition-colors cursor-pointer ${
-                          item.favorite
-                            ? "text-amber-500 dark:text-amber-400"
-                            : "text-slate-400 hover:text-slate-700 dark:hover:text-white"
-                        }`}
+                        onClick={() =>
+                          selectMode ? toggleItemSelected(item) : onSelectInStudio(item)
+                        }
+                        className="h-full w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                       >
-                        <Heart className={`h-4 w-4 ${item.favorite ? "fill-current" : ""}`} />
+                        <img
+                          src={item.imageUrl}
+                          alt={item.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
+
+                        {selectMode && (
+                          <span
+                            aria-hidden="true"
+                            className={`absolute top-3 left-3 inline-flex h-7 w-7 items-center justify-center rounded-lg backdrop-blur-sm transition-colors ${
+                              isChecked
+                                ? "bg-amber-400 text-[#071029]"
+                                : "bg-slate-950/65 text-white/85"
+                            }`}
+                          >
+                            {isChecked ? (
+                              <CheckSquare className="h-4 w-4" />
+                            ) : (
+                              <Square className="h-4 w-4" />
+                            )}
+                          </span>
+                        )}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onMakeVariation(item)}
-                        aria-label="Create variation"
-                        title="Create variation"
-                        className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                      >
-                        <Layers className="h-4 w-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onRegenerate(item)}
-                        aria-label="Regenerate from prompt"
-                        title="Regenerate"
-                        className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                      >
-                        <RefreshCw className="h-4 w-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleQuickDownload(item)}
-                        disabled={downloadingId === item.id}
-                        aria-label={`Download ${exportFmtLabel} via ${activeExportPreset.name}`}
-                        title={`Download ${exportFmtLabel} (${
-                          activeExportPreset.format === "png"
-                            ? "Lossless"
-                            : `${Math.round(activeExportPreset.quality * 100)}%`
-                        }) · Preset: ${activeExportPreset.name}`}
-                        className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                      >
-                        <Download className="h-4 w-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onShare(item)}
-                        aria-label="Share to social"
-                        title="Share to social"
-                        className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                      >
-                        <Share2 className="h-4 w-4" />
-                      </button>
-
-                      {!item.isCurated && (
+                      {!selectMode && (
                         <button
                           type="button"
-                          onClick={() => onDelete(item.id)}
-                          aria-label="Delete wallpaper"
-                          title="Delete"
-                          className="rounded-lg p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                          disabled={downloadingId === item.id}
+                          onClick={() => void handleQuickDownload(item)}
+                          aria-label={`Quick export ${item.title} (${exportFmtLabel})`}
+                          title={`Quick export ${item.targetWidth}×${item.targetHeight} ${exportFmtLabel} without opening Studio`}
+                          className={`absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold backdrop-blur-sm transition-colors cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                            exportedId === item.id
+                              ? "bg-emerald-600 text-white"
+                              : "bg-slate-950/75 text-white hover:bg-blue-900 dark:hover:bg-amber-400 dark:hover:text-[#071029]"
+                          }`}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          {exportedId === item.id ? (
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <span>
+                            {downloadingId === item.id
+                              ? "Exporting..."
+                              : exportedId === item.id
+                                ? "Exported"
+                                : `Export ${exportFmtLabel}`}
+                          </span>
                         </button>
                       )}
                     </div>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
+
+                    <div className="flex flex-1 flex-col justify-between gap-3 p-4">
+                      <div>
+                        <h3 className="font-display text-lg font-bold text-slate-900 dark:text-amber-50 truncate">
+                          {item.title}
+                        </h3>
+                        <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-blue-200/70">
+                          <span>{item.stylePreset}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono-spec">
+                            {item.targetWidth}×{item.targetHeight}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono-spec">
+                            {exportFmtLabel}
+                            {activeExportPreset.format !== "png"
+                              ? ` ${Math.round(activeExportPreset.quality * 100)}%`
+                              : ""}
+                          </span>
+                          {item.cloudUrl && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-blue-800 dark:text-amber-300 font-semibold">
+                                Cloud Synced
+                              </span>
+                            </>
+                          )}
+                        </p>
+                        {item.tags && item.tags.length > 0 ? (
+                          <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                            {item.tags.map((tag) => {
+                              const isFilterActive = activeTagFilter === tag;
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() =>
+                                    setActiveTagFilter(isFilterActive ? null : tag)
+                                  }
+                                  title={`Filter gallery by #${tag}`}
+                                  className={`text-[11px] font-semibold transition-colors cursor-pointer ${
+                                    isFilterActive
+                                      ? "text-amber-600 dark:text-amber-300 underline"
+                                      : "text-blue-800/85 dark:text-amber-300/85 hover:underline"
+                                  }`}
+                                >
+                                  #{tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="mt-2 flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={autoTaggingIds.includes(item.id)}
+                              onClick={() => void runAutoTagForItems([item])}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-800 dark:text-amber-300 hover:underline disabled:opacity-60 cursor-pointer"
+                            >
+                              <Wand2
+                                className={`h-3 w-3 ${
+                                  autoTaggingIds.includes(item.id) ? "animate-pulse" : ""
+                                }`}
+                              />
+                              <span>
+                                {autoTaggingIds.includes(item.id)
+                                  ? "Analyzing prompt & artwork..."
+                                  : "AI Auto-Tag"}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Cloud Sync & Permanent Public URL Box */}
+                      {item.cloudUrl ? (
+                        <div className="rounded-xl border border-blue-700/20 dark:border-amber-400/25 bg-blue-50/55 dark:bg-[#081028] p-2.5 flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-950 dark:text-amber-200">
+                              <Cloud className="h-3 w-3 text-amber-500 dark:text-amber-400" />
+                              <span>Permanent Public Link</span>
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyCloudLink(item)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-2 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                {copiedLinkId === item.id ? (
+                                  <Check className="h-3 w-3 text-amber-500" />
+                                ) : (
+                                  <Copy className="h-3 w-3 text-blue-700 dark:text-amber-400" />
+                                )}
+                                <span>{copiedLinkId === item.id ? "Copied" : "Copy URL"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onOpenPublicLink(item)}
+                                title="Open permanent public wallpaper page"
+                                aria-label={`Open public page for ${item.title}`}
+                                className="rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] p-1 text-slate-700 dark:text-slate-200 hover:border-amber-500/60 transition-colors cursor-pointer"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void onUnsyncCloud(item)}
+                                disabled={syncingIds.includes(item.id)}
+                                title="Remove permanent public link from cloud"
+                                aria-label={`Remove cloud link for ${item.title}`}
+                                className="rounded-md border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#13224f] p-1 text-slate-500 hover:text-rose-500 transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                <CloudOff className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="text"
+                            readOnly
+                            aria-label={`Permanent URL for ${item.title}`}
+                            value={item.cloudUrl}
+                            onFocus={(e) => e.currentTarget.select()}
+                            className="w-full rounded-md border border-slate-200/80 dark:border-blue-300/15 bg-white/90 dark:bg-[#0c1738] px-2 py-1 font-mono-spec text-[10px] text-slate-700 dark:text-blue-100/85 focus:outline-none"
+                          />
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={syncingIds.includes(item.id)}
+                          onClick={() => void handleCardCloudSync(item)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#09122e] px-3 py-2 text-xs font-semibold text-blue-900 dark:text-amber-200 hover:border-blue-700/40 dark:hover:border-amber-400/50 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <CloudUpload className="h-3.5 w-3.5" />
+                          <span>
+                            {syncingIds.includes(item.id)
+                              ? "Syncing to Cloud..."
+                              : "Cloud Sync & Get Public URL"}
+                          </span>
+                        </button>
+                      )}
+
+                      {/* Direct Quick-Export Bar (downloads directly from grid without activating in Studio) */}
+                      <div
+                        className="relative flex items-stretch gap-1"
+                        data-quick-export-menu
+                      >
+                        <button
+                          type="button"
+                          disabled={downloadingId === item.id}
+                          onClick={() => void handleQuickDownload(item)}
+                          className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-l-xl px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-55 ${
+                            exportedId === item.id
+                              ? "bg-emerald-600 text-white"
+                              : "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300"
+                          }`}
+                        >
+                          {exportedId === item.id ? (
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <span>
+                            {downloadingId === item.id
+                              ? "Exporting..."
+                              : exportedId === item.id
+                                ? "Downloaded!"
+                                : `Quick Export · ${exportFmtLabel}`}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={downloadingId === item.id}
+                          onClick={() =>
+                            setExportMenuItemId((curr) =>
+                              curr === item.id ? null : item.id
+                            )
+                          }
+                          aria-expanded={exportMenuItemId === item.id}
+                          aria-label={`Choose download format for ${item.title}`}
+                          title="Choose between PNG and JPEG formats"
+                          className="inline-flex items-center justify-center rounded-r-xl bg-blue-950 dark:bg-amber-500 px-2.5 text-white dark:text-[#071029] hover:bg-blue-900 dark:hover:bg-amber-400 transition-colors cursor-pointer disabled:opacity-55"
+                        >
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </button>
+
+                        {exportMenuItemId === item.id && (
+                          <div
+                            role="menu"
+                            aria-label={`Quick export formats for ${item.title}`}
+                            className="absolute bottom-full right-0 z-20 mb-1.5 w-64 rounded-xl border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] p-2 shadow-xl"
+                          >
+                            <p className="px-2 py-1 text-[10px] font-semibold text-slate-500 dark:text-blue-200/70">
+                              Export {item.targetWidth}×{item.targetHeight} format:
+                            </p>
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => void handleQuickDownload(item, "png", 1)}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-blue-50 dark:hover:bg-[#172a61] cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                  Download as PNG
+                                </span>
+                                <span className="block text-[10px] text-slate-500 dark:text-blue-200/70">
+                                  Lossless quality · Larger file
+                                </span>
+                              </div>
+                              {activeExportPreset.format === "png" && (
+                                <span className="text-[10px] font-semibold text-blue-700 dark:text-amber-300 shrink-0">
+                                  Preset
+                                </span>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() =>
+                                void handleQuickDownload(item, "jpeg", jpegQuickQuality)
+                              }
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-blue-50 dark:hover:bg-[#172a61] cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                  Download as JPEG
+                                </span>
+                                <span className="block text-[10px] text-slate-500 dark:text-blue-200/70">
+                                  Optimized smaller size ({Math.round(jpegQuickQuality * 100)}%)
+                                </span>
+                              </div>
+                              {activeExportPreset.format === "jpeg" && (
+                                <span className="text-[10px] font-semibold text-blue-700 dark:text-amber-300 shrink-0">
+                                  Preset
+                                </span>
+                              )}
+                            </button>
+
+                            <div className="mx-2 my-1.5 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-blue-300/12 pt-1.5">
+                              <span className="text-[10px] font-medium text-slate-500 dark:text-blue-200/70">
+                                JPEG size optimization:
+                              </span>
+                              <div className="flex items-center gap-1 rounded-md border border-slate-200 dark:border-blue-300/15 bg-slate-50 dark:bg-[#081028] p-0.5">
+                                {(
+                                  [
+                                    { q: 0.92, label: "92%" },
+                                    { q: 0.85, label: "85%" },
+                                    { q: 0.72, label: "72%" },
+                                  ] as const
+                                ).map((opt) => {
+                                  const selectedQ =
+                                    Math.abs(jpegQuickQuality - opt.q) < 0.01;
+                                  return (
+                                    <button
+                                      key={opt.label}
+                                      type="button"
+                                      onClick={() => setJpegQuickQuality(opt.q)}
+                                      className={`rounded px-1.5 py-0.5 font-mono-spec text-[10px] font-semibold transition-colors cursor-pointer ${
+                                        selectedQ
+                                          ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => void handleQuickDownload(item, "webp", 0.9)}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-blue-50 dark:hover:bg-[#172a61] cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                  Download as WebP
+                                </span>
+                                <span className="block text-[10px] text-slate-500 dark:text-blue-200/70">
+                                  Modern compact (90%)
+                                </span>
+                              </div>
+                              {activeExportPreset.format === "webp" && (
+                                <span className="text-[10px] font-semibold text-blue-700 dark:text-amber-300 shrink-0">
+                                  Preset
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-slate-100 dark:border-blue-300/10 pt-3">
+                        {selectMode ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleItemSelected(item)}
+                            className="text-xs font-semibold text-blue-900 dark:text-amber-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {isChecked ? "Deselect" : "Select"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSelectInStudio(item)}
+                            className="text-xs font-semibold text-blue-900 dark:text-amber-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Open in Studio
+                          </button>
+                        )}
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onToggleFavorite(item.id)}
+                            aria-label={item.favorite ? "Remove from favorites" : "Add to favorites"}
+                            className={`rounded-lg p-1.5 transition-colors cursor-pointer ${
+                              item.favorite
+                                ? "text-amber-500 dark:text-amber-400"
+                                : "text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                            }`}
+                          >
+                            <Heart className={`h-4 w-4 ${item.favorite ? "fill-current" : ""}`} />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onMakeVariation(item)}
+                            aria-label="Create variation"
+                            title="Create variation"
+                            className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          >
+                            <Layers className="h-4 w-4" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onRegenerate(item)}
+                            aria-label="Regenerate from prompt"
+                            title="Regenerate"
+                            className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          >
+                            <RefreshCw className="h-4 w-4" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickDownload(item)}
+                            disabled={downloadingId === item.id}
+                            aria-label={`Download ${exportFmtLabel} via ${activeExportPreset.name}`}
+                            title={`Download ${exportFmtLabel} (${
+                              activeExportPreset.format === "png"
+                                ? "Lossless"
+                                : `${Math.round(activeExportPreset.quality * 100)}%`
+                            }) · Preset: ${activeExportPreset.name}`}
+                            className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          >
+                            {exportedId === item.id ? (
+                              <Check className="h-4 w-4 text-emerald-500" />
+                            ) : (
+                              <Download className="h-4 w-4" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={autoTaggingIds.includes(item.id)}
+                            onClick={() => void runAutoTagForItems([item])}
+                            aria-label={`Auto-tag ${item.title} with AI`}
+                            title={
+                              autoTaggingIds.includes(item.id)
+                                ? "Analyzing prompt & image..."
+                                : "AI Auto-Tag from prompt & artwork"
+                            }
+                            className={`rounded-lg p-1.5 transition-colors cursor-pointer disabled:opacity-55 ${
+                              autoTaggingIds.includes(item.id)
+                                ? "text-amber-500 dark:text-amber-300 animate-pulse"
+                                : "text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white"
+                            }`}
+                          >
+                            <Wand2 className="h-4 w-4" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onShare(item)}
+                            aria-label="Share to social"
+                            title="Share to social"
+                            className="rounded-lg p-1.5 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          >
+                            <Share2 className="h-4 w-4" />
+                          </button>
+
+                          {!item.isCurated && (
+                            <button
+                              type="button"
+                              onClick={() => onDelete(item.id)}
+                              aria-label="Delete wallpaper"
+                              title="Delete"
+                              className="rounded-lg p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </motion.article>
+                );
+              })}
+            </AnimatePresence>
+          </motion.div>
+        )}
+
+        {!recentlyDeletedOpen && deletedItems.length > 0 && (
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/70 dark:border-blue-300/10 pt-4 text-xs text-slate-600 dark:text-blue-200/75">
+            <span className="inline-flex items-center gap-2">
+              <Trash2 className="h-3.5 w-3.5 text-slate-400 dark:text-blue-200/60" />
+              <span>
+                {deletedItems.length} wallpaper{deletedItems.length === 1 ? "" : "s"} in Recently Deleted (recoverable for {TRASH_RETENTION_DAYS} days)
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={toggleRecentlyDeletedPanel}
+              className="font-semibold text-blue-800 dark:text-amber-300 hover:underline cursor-pointer"
+            >
+              View Recently Deleted
+            </button>
+          </div>
+        )}
+      </MotionConfig>
     </section>
   );
 }

@@ -25,12 +25,15 @@ import {
   requestGenerateWallpaper,
 } from "./services/api";
 import {
+  CloudSnapshotEvent,
   ensureCloudSignedIn,
   fetchPublicWallpaperByShareId,
-  listUserSyncedShareMap,
+  fetchUserCloudWallpapers,
   signOutCloudUser,
+  subscribeToUserCloudWallpapers,
   syncWallpaperToCloud,
   unsyncWallpaperFromCloud,
+  updateCloudWallpaperTitle,
 } from "./services/cloudSync";
 import {
   buildSafeFilename,
@@ -43,23 +46,39 @@ import {
   batchRenameWallpapers,
   batchUpdateWallpaperTags,
   deleteWallpaperItem,
+  emptyDeletedGalleryItems,
   hasStoredRecentPrompts,
   loadAdaptiveUiPreference,
+  loadAutoTagPreference,
   loadDailyAutoConfig,
+  loadDeletedGalleryItems,
   loadGalleryItems,
   loadRecentPrompts,
   loadThemePreference,
+  notifyLocalGalleryChanged,
+  permanentlyDeleteWallpaperItem,
+  recordDailyRunInConfig,
+  restoreAllWallpaperItems,
+  restoreWallpaperItem,
   saveAdaptiveUiPreference,
+  saveAutoTagPreference,
   saveDailyAutoConfig,
   saveRecentPrompts,
   saveThemePreference,
   saveWallpaperItem,
   saveWallpaperItemsBatch,
+  softDeleteWallpaperItem,
+  subscribeLocalGallerySync,
 } from "./services/storage";
 import {
+  AdaptiveThemeTokens,
   applyAdaptiveThemeCssVariables,
   computeAdaptiveThemeTokens,
 } from "./utils/adaptiveTheme";
+import {
+  buildLast7DaysConsistencyData,
+  getLocalCalendarDateKey,
+} from "./utils/wallpaperHelpers";
 import {
   DailyAutoConfig,
   DailyInspiration,
@@ -111,11 +130,16 @@ export default function App() {
   const [adaptiveUi, setAdaptiveUi] = useState<boolean>(() =>
     loadAdaptiveUiPreference()
   );
-  const [adaptiveAccentHex, setAdaptiveAccentHex] = useState<string | null>(null);
+  const [autoTagEnabled, setAutoTagEnabled] = useState<boolean>(() =>
+    loadAutoTagPreference()
+  );
+  const [adaptivePreviewTokens, setAdaptivePreviewTokens] =
+    useState<AdaptiveThemeTokens | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>("studio");
 
   // Gallery & Active Wallpaper
   const [gallery, setGallery] = useState<WallpaperItem[]>(CURATED_STARTER_WALLPAPERS);
+  const [deletedGallery, setDeletedGallery] = useState<WallpaperItem[]>([]);
   const [activeWallpaper, setActiveWallpaper] = useState<WallpaperItem>(
     CURATED_STARTER_WALLPAPERS[0]
   );
@@ -155,6 +179,8 @@ export default function App() {
 
   // Inspiration & Daily Auto
   const [inspiration, setInspiration] = useState<DailyInspiration | null>(null);
+  const [isRefreshingInspiration, setIsRefreshingInspiration] = useState(false);
+  const [inspirationError, setInspirationError] = useState<string | null>(null);
   const [dailyConfig, setDailyConfig] = useState<DailyAutoConfig>(() => loadDailyAutoConfig());
 
   // Async UI states
@@ -164,9 +190,12 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
-  // Cloud Sync & Permanent Public URL state
+  // Cloud Sync & Real-Time Gallery Sync state
   const [cloudUser, setCloudUser] = useState<CloudSyncUserSummary | null>(null);
   const [syncingIds, setSyncingIds] = useState<string[]>([]);
+  const [isLiveSyncConnected, setIsLiveSyncConnected] = useState<boolean>(false);
+  const [lastGallerySyncAt, setLastGallerySyncAt] = useState<string | null>(null);
+  const [isManualSyncing, setIsManualSyncing] = useState<boolean>(false);
   const [publicWallId, setPublicWallId] = useState<string | null>(() => {
     try {
       const param = new URLSearchParams(window.location.search).get("wall");
@@ -186,10 +215,181 @@ export default function App() {
   const [publicWallError, setPublicWallError] = useState<string | null>(null);
 
   const dailyAutoAttemptedRef = useRef(false);
+  const dailyAutoEnabledOnMountRef = useRef(dailyConfig.enabled);
   const saveNoticeTimerRef = useRef<number | null>(null);
   const hasUserEditedRef = useRef(false);
+  const recentlyUnsyncedShareIdsRef = useRef<Set<string>>(new Set());
+  const galleryRef = useRef<WallpaperItem[]>(gallery);
+  galleryRef.current = gallery;
 
-  // Listen for Firebase Auth state & hydrate user's cloud share links into gallery
+  const showSaveNotice = useCallback((msg: string) => {
+    setSaveNotice(msg);
+    if (saveNoticeTimerRef.current) {
+      window.clearTimeout(saveNoticeTimerRef.current);
+    }
+    saveNoticeTimerRef.current = window.setTimeout(() => {
+      setSaveNotice(null);
+    }, 3200);
+  }, []);
+
+  const reconcileCloudSnapshot = useCallback(
+    (
+      uid: string,
+      event: Pick<CloudSnapshotEvent, "records" | "changes" | "fromCache" | "hasPendingWrites">,
+      isInitialEmission: boolean
+    ) => {
+      const currentItems = galleryRef.current;
+      const byShareId = new Map<string, WallpaperItem>();
+      const byId = new Map<string, WallpaperItem>();
+      for (const item of currentItems) {
+        byId.set(item.id, item);
+        if (item.cloudShareId) byShareId.set(item.cloudShareId, item);
+      }
+
+      const itemsToPersist: WallpaperItem[] = [];
+      const idsToDeleteLocally = new Set<string>();
+      const remoteNotices: string[] = [];
+
+      const activeShareIds = new Set(event.records.map((r) => r.shareId));
+
+      // Handle explicit live removals from another device/session
+      for (const ch of event.changes) {
+        if (ch.type === "removed") {
+          if (recentlyUnsyncedShareIdsRef.current.has(ch.shareId)) {
+            recentlyUnsyncedShareIdsRef.current.delete(ch.shareId);
+            continue;
+          }
+          const matched = byShareId.get(ch.shareId);
+          if (matched && matched.cloudOwnerId === uid) {
+            idsToDeleteLocally.add(matched.id);
+            remoteNotices.push(`Removed "${matched.title}" deleted on another device`);
+          }
+        }
+      }
+
+      // Reconcile stale cloud-owned items on fresh server snapshot
+      if (isInitialEmission && !event.fromCache) {
+        for (const item of currentItems) {
+          if (
+            item.cloudShareId &&
+            item.cloudOwnerId === uid &&
+            !activeShareIds.has(item.cloudShareId)
+          ) {
+            if (recentlyUnsyncedShareIdsRef.current.has(item.cloudShareId)) {
+              recentlyUnsyncedShareIdsRef.current.delete(item.cloudShareId);
+            } else {
+              idsToDeleteLocally.add(item.id);
+            }
+          }
+        }
+      }
+
+      const addedFromCloud: WallpaperItem[] = [];
+      const updatedById = new Map<string, WallpaperItem>();
+
+      for (const rec of event.records) {
+        if (recentlyUnsyncedShareIdsRef.current.has(rec.shareId)) {
+          continue;
+        }
+        const existing = byShareId.get(rec.shareId) ?? byId.get(rec.localWallpaperId);
+        if (existing) {
+          if (idsToDeleteLocally.has(existing.id)) continue;
+          const titleChanged = rec.title && rec.title !== existing.title;
+          const cloudMetaMissing =
+            existing.cloudShareId !== rec.shareId ||
+            existing.cloudUrl !== rec.publicUrl ||
+            existing.cloudOwnerId !== uid;
+          if (titleChanged || cloudMetaMissing) {
+            const merged: WallpaperItem = {
+              ...existing,
+              title: rec.title || existing.title,
+              cloudShareId: rec.shareId,
+              cloudUrl: rec.publicUrl,
+              cloudOwnerId: uid,
+              cloudSyncedAt: rec.updatedAt || existing.cloudSyncedAt || rec.createdAt,
+            };
+            updatedById.set(existing.id, merged);
+            itemsToPersist.push(merged);
+            if (titleChanged && !event.hasPendingWrites && !isInitialEmission) {
+              remoteNotices.push(`Renamed "${existing.title}" → "${rec.title}" from cloud`);
+            }
+          }
+        } else {
+          const newId = byId.has(rec.localWallpaperId) ? rec.shareId : rec.localWallpaperId;
+          const cloudItem: WallpaperItem = {
+            id: newId,
+            title: rec.title,
+            prompt: rec.prompt,
+            enhancedPrompt: rec.enhancedPrompt,
+            stylePreset: rec.stylePreset,
+            deviceId: rec.deviceId,
+            deviceCategory: rec.deviceCategory,
+            targetWidth: rec.targetWidth,
+            targetHeight: rec.targetHeight,
+            imageUrl: rec.imageDataUrl,
+            createdAt: rec.createdAt,
+            favorite: false,
+            modelUsed: "cloud-synced",
+            palette: rec.palette,
+            cloudShareId: rec.shareId,
+            cloudUrl: rec.publicUrl,
+            cloudSyncedAt: rec.updatedAt || rec.createdAt,
+            cloudOwnerId: uid,
+          };
+          addedFromCloud.push(cloudItem);
+          itemsToPersist.push(cloudItem);
+          if (!isInitialEmission) {
+            remoteNotices.push(`Added "${rec.title}" from another device`);
+          }
+        }
+      }
+
+      if (
+        addedFromCloud.length > 0 ||
+        updatedById.size > 0 ||
+        idsToDeleteLocally.size > 0
+      ) {
+        if (itemsToPersist.length > 0) {
+          void saveWallpaperItemsBatch(itemsToPersist);
+        }
+        idsToDeleteLocally.forEach((id) => {
+          void deleteWallpaperItem(id);
+        });
+
+        setGallery((prev) => {
+          const kept = prev
+            .filter((item) => !idsToDeleteLocally.has(item.id))
+            .map((item) => updatedById.get(item.id) ?? item);
+
+          const existingIds = new Set(kept.map((item) => item.id));
+          const uniqueAdded = addedFromCloud.filter((item) => !existingIds.has(item.id));
+          return [...uniqueAdded, ...kept].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        });
+
+        setActiveWallpaper((currActive) => {
+          if (idsToDeleteLocally.has(currActive.id)) {
+            const fallbackPool = [
+              ...addedFromCloud,
+              ...currentItems.filter((item) => !idsToDeleteLocally.has(item.id)),
+            ];
+            return fallbackPool[0] ?? CURATED_STARTER_WALLPAPERS[0];
+          }
+          return updatedById.get(currActive.id) ?? currActive;
+        });
+
+        if (remoteNotices.length > 0) {
+          setSaveNotice(remoteNotices[0]);
+        }
+      }
+
+      setLastGallerySyncAt(new Date().toISOString());
+    },
+    []
+  );
+
+  // Listen for Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       if (user && user.emailVerified) {
@@ -198,33 +398,95 @@ export default function App() {
           displayName: user.displayName,
           email: user.email,
         });
-        void listUserSyncedShareMap(user.uid)
-          .then((shareMap) => {
-            if (shareMap.size === 0) return;
-            setGallery((prev) =>
-              prev.map((item) => {
-                const match = shareMap.get(item.id);
-                if (!match || item.cloudShareId === match.shareId) return item;
-                const updated = {
-                  ...item,
-                  cloudShareId: match.shareId,
-                  cloudUrl: match.publicUrl,
-                  cloudOwnerId: user.uid,
-                };
-                void saveWallpaperItem(updated);
-                return updated;
-              })
-            );
-          })
-          .catch(() => {
-            // Non-blocking background sync check
-          });
       } else {
         setCloudUser(null);
+        setIsLiveSyncConnected(false);
       }
     });
     return () => unsub();
   }, []);
+
+  // Attach Firestore real-time onSnapshot listener when authenticated
+  useEffect(() => {
+    if (!cloudUser?.uid) {
+      setIsLiveSyncConnected(false);
+      return;
+    }
+
+    let isFirstSnapshot = true;
+    setIsLiveSyncConnected(true);
+
+    const unsubscribe = subscribeToUserCloudWallpapers(cloudUser.uid, (event) => {
+      reconcileCloudSnapshot(cloudUser.uid, event, isFirstSnapshot);
+      isFirstSnapshot = false;
+    });
+
+    return () => {
+      unsubscribe();
+      setIsLiveSyncConnected(false);
+    };
+  }, [cloudUser?.uid, reconcileCloudSnapshot]);
+
+  // Cross-tab / same-device IndexedDB sync listener
+  const refreshLocalAndCloudGallery = useCallback(async () => {
+    setIsManualSyncing(true);
+    try {
+      const [localItems, deletedItems] = await Promise.all([
+        loadGalleryItems(),
+        loadDeletedGalleryItems(),
+      ]);
+      setDeletedGallery(deletedItems);
+
+      const prevItems = galleryRef.current;
+      const prevSerialized = prevItems
+        .map((w) => `${w.id}:${w.title}:${w.favorite}:${(w.tags ?? []).join(",")}:${w.cloudShareId ?? ""}`)
+        .join("|");
+      const nextSerialized = localItems
+        .map((w) => `${w.id}:${w.title}:${w.favorite}:${(w.tags ?? []).join(",")}:${w.cloudShareId ?? ""}`)
+        .join("|");
+
+      if (prevSerialized !== nextSerialized) {
+        setGallery(localItems);
+        setActiveWallpaper((currActive) => {
+          const updatedMatch = localItems.find((w) => w.id === currActive.id);
+          return updatedMatch ?? localItems[0] ?? currActive;
+        });
+      }
+
+      if (cloudUser?.uid) {
+        const records = await fetchUserCloudWallpapers(cloudUser.uid);
+        reconcileCloudSnapshot(
+          cloudUser.uid,
+          {
+            records,
+            changes: [],
+            fromCache: false,
+            hasPendingWrites: false,
+          },
+          true
+        );
+      }
+      setLastGallerySyncAt(new Date().toISOString());
+    } finally {
+      setIsManualSyncing(false);
+    }
+  }, [cloudUser?.uid, reconcileCloudSnapshot]);
+
+  useEffect(() => {
+    const unsubLocal = subscribeLocalGallerySync(() => {
+      void refreshLocalAndCloudGallery();
+    });
+    function handleWindowFocus() {
+      if (document.visibilityState === "visible") {
+        void refreshLocalAndCloudGallery();
+      }
+    }
+    window.addEventListener("focus", handleWindowFocus);
+    return () => {
+      unsubLocal();
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, [refreshLocalAndCloudGallery]);
 
   // Load shared public wallpaper when ?wall=<shareId> is present
   useEffect(() => {
@@ -276,15 +538,10 @@ export default function App() {
     saveThemePreference(theme);
   }, [theme]);
 
-  // Adaptive UI: extract dominant palette from active wallpaper & update CSS variables
+  // Adaptive UI: always detect active wallpaper's primary & accent colors for visual preview;
+  // apply CSS variables when adaptiveUi is enabled
   useEffect(() => {
     saveAdaptiveUiPreference(adaptiveUi);
-    if (!adaptiveUi) {
-      applyAdaptiveThemeCssVariables(null);
-      setAdaptiveAccentHex(null);
-      return;
-    }
-
     let cancelled = false;
     const sourceWallpaper = publicWallItem ?? activeWallpaper;
 
@@ -295,10 +552,13 @@ export default function App() {
           : await extractDominantPalette(sourceWallpaper.imageUrl, 5);
       if (cancelled) return;
       const tokens = computeAdaptiveThemeTokens(palette, theme);
-      applyAdaptiveThemeCssVariables(tokens);
-      setAdaptiveAccentHex(tokens.accentColor);
+      setAdaptivePreviewTokens(tokens);
+      applyAdaptiveThemeCssVariables(adaptiveUi ? tokens : null);
     }
 
+    if (!adaptiveUi) {
+      applyAdaptiveThemeCssVariables(null);
+    }
     void syncAdaptiveColors();
     return () => {
       cancelled = true;
@@ -314,6 +574,7 @@ export default function App() {
 
   // Load persisted gallery from IndexedDB
   useEffect(() => {
+    loadDeletedGalleryItems().then(setDeletedGallery);
     loadGalleryItems().then((items) => {
       if (items.length > 0) {
         setGallery(items);
@@ -358,14 +619,30 @@ export default function App() {
   }, [resetHistory]);
 
   // Load live internet-powered inspiration
-  const refreshInspiration = useCallback(async (force = false) => {
-    try {
-      const data = await fetchDailyInspiration(force);
-      setInspiration(data);
-    } catch {
-      // Keep quiet fallback if network request fails
-    }
-  }, []);
+  const refreshInspiration = useCallback(
+    async (force = false) => {
+      setIsRefreshingInspiration(true);
+      setInspirationError(null);
+      try {
+        const data = await fetchDailyInspiration(force);
+        setInspiration(data);
+        if (force) {
+          showSaveNotice("Refreshed today's live sky & featured inspiration");
+        }
+      } catch (err) {
+        if (force) {
+          setInspirationError(
+            err instanceof Error
+              ? err.message
+              : "Could not refresh live inspiration right now."
+          );
+        }
+      } finally {
+        setIsRefreshingInspiration(false);
+      }
+    },
+    [showSaveNotice]
+  );
 
   useEffect(() => {
     refreshInspiration(false);
@@ -501,17 +778,21 @@ export default function App() {
       customDeviceId?: string;
       width?: number;
       height?: number;
+      blendInspiration?: boolean;
+      stayOnCurrentTab?: boolean;
+      isDailyAuto?: boolean;
       referenceItem?: WallpaperItem;
       variationNote?: string;
-    }) => {
+    }): Promise<WallpaperItem | null> => {
       const usedPrompt = (opts?.customPrompt ?? prompt).trim();
-      if (!usedPrompt) return;
+      if (!usedPrompt) return null;
 
       const usedStyle = opts?.customStyle ?? stylePreset;
       const usedCategory = opts?.customDeviceCat ?? deviceCategory;
       const usedDeviceId = opts?.customDeviceId ?? selectedDeviceId;
       const usedW = opts?.width ?? targetWidth;
       const usedH = opts?.height ?? targetHeight;
+      const usedBlendInspiration = opts?.blendInspiration ?? blendInspiration;
 
       setIsGenerating(true);
       setErrorMessage(null);
@@ -532,7 +813,8 @@ export default function App() {
           targetWidth: usedW,
           targetHeight: usedH,
           autoEnhance,
-          blendInspiration,
+          autoTag: autoTagEnabled,
+          blendInspiration: usedBlendInspiration,
           highResolutionMode: highResMode,
           referenceDataUrl,
           variationNote: opts?.variationNote,
@@ -558,9 +840,12 @@ export default function App() {
           modelUsed: res.modelUsed,
           inspirationSeed: res.inspiration?.blendedSeed,
           palette: extractedPalette,
+          ...(res.tags && res.tags.length > 0 ? { tags: res.tags } : {}),
+          ...(opts?.isDailyAuto ? { isDailyAuto: true } : {}),
         };
 
         await saveWallpaperItem(newItem);
+        notifyLocalGalleryChanged("added");
         setGallery((prev) => [newItem, ...prev]);
         setRecentPrompts((prev) => {
           const next = appendRecentPrompt(prev, usedPrompt, usedStyle, newItem.createdAt);
@@ -568,13 +853,17 @@ export default function App() {
           return next;
         });
         setActiveWallpaper(newItem);
-        setActiveTab("studio");
+        if (!opts?.stayOnCurrentTab) {
+          setActiveTab("studio");
+        }
+        return newItem;
       } catch (err) {
         setErrorMessage(
           err instanceof Error
             ? err.message
             : "Something went wrong while generating your wallpaper."
         );
+        return null;
       } finally {
         setIsGenerating(false);
       }
@@ -587,46 +876,46 @@ export default function App() {
       targetWidth,
       targetHeight,
       autoEnhance,
+      autoTagEnabled,
       blendInspiration,
       highResMode,
     ]
   );
 
-  // Optional Daily Auto-Wallpaper trigger once per calendar day if enabled
+  // Optional Daily Auto-Wallpaper trigger once per local calendar day on app open if enabled
   useEffect(() => {
     if (dailyAutoAttemptedRef.current) return;
-    if (!dailyConfig.enabled) return;
+    if (!dailyAutoEnabledOnMountRef.current || !dailyConfig.enabled) return;
 
-    const todayKey = new Date().toISOString().slice(0, 10);
+    const todayKey = getLocalCalendarDateKey();
     if (dailyConfig.lastRunDate === todayKey) return;
 
     dailyAutoAttemptedRef.current = true;
     const device =
       DEVICE_TARGETS.find((d) => d.id === dailyConfig.preferredDeviceId) ?? DEVICE_TARGETS[1];
 
-    const updatedConfig: DailyAutoConfig = { ...dailyConfig, lastRunDate: todayKey };
-    setDailyConfig(updatedConfig);
-    saveDailyAutoConfig(updatedConfig);
-
-    runGeneration({
-      customPrompt: "Poetic seasonal night sky over quiet horizons inspired by today's light",
-      customStyle: dailyConfig.preferredStyle,
-      customDeviceCat: device.category,
-      customDeviceId: device.id,
-      width: device.width,
-      height: device.height,
-    });
-  }, [dailyConfig, runGeneration]);
-
-  const showSaveNotice = useCallback((msg: string) => {
-    setSaveNotice(msg);
-    if (saveNoticeTimerRef.current) {
-      window.clearTimeout(saveNoticeTimerRef.current);
-    }
-    saveNoticeTimerRef.current = window.setTimeout(() => {
-      setSaveNotice(null);
-    }, 3200);
-  }, []);
+    void (async () => {
+      const created = await runGeneration({
+        customPrompt: "Poetic seasonal night sky over quiet horizons inspired by today's light",
+        customStyle: dailyConfig.preferredStyle,
+        customDeviceCat: device.category,
+        customDeviceId: device.id,
+        width: device.width,
+        height: device.height,
+        blendInspiration: dailyConfig.blendLiveInspiration,
+        stayOnCurrentTab: true,
+        isDailyAuto: true,
+      });
+      if (created) {
+        setDailyConfig((prev) => {
+          const updated = recordDailyRunInConfig(prev, todayKey, created.id);
+          saveDailyAutoConfig(updated);
+          return updated;
+        });
+        showSaveNotice(`Painted today's daily wallpaper: "${created.title}"`);
+      }
+    })();
+  }, [dailyConfig, runGeneration, showSaveNotice]);
 
   const handleSaveActiveWallpaper = useCallback(async () => {
     try {
@@ -747,7 +1036,7 @@ export default function App() {
       prev.map((item) => {
         if (item.id !== id) return item;
         const updated = { ...item, favorite: !item.favorite };
-        saveWallpaperItem(updated);
+        void saveWallpaperItem(updated).then(() => notifyLocalGalleryChanged("updated"));
         if (activeWallpaper.id === id) setActiveWallpaper(updated);
         return updated;
       })
@@ -755,19 +1044,132 @@ export default function App() {
   }
 
   async function handleDeleteWallpaper(id: string) {
-    await deleteWallpaperItem(id);
+    const target = gallery.find((item) => item.id === id);
+    const softDeleted = await softDeleteWallpaperItem(id);
+    const trashedItem: WallpaperItem | null =
+      softDeleted ??
+      (target
+        ? {
+            ...target,
+            deletedAt: new Date().toISOString(),
+            cloudShareId: undefined,
+            cloudUrl: undefined,
+            cloudSyncedAt: undefined,
+            cloudOwnerId: undefined,
+          }
+        : null);
+    if (!softDeleted && trashedItem) {
+      await saveWallpaperItem(trashedItem);
+    }
+
+    notifyLocalGalleryChanged("deleted");
+    if (
+      target?.cloudShareId &&
+      cloudUser &&
+      target.cloudOwnerId === cloudUser.uid
+    ) {
+      recentlyUnsyncedShareIdsRef.current.add(target.cloudShareId);
+      void unsyncWallpaperFromCloud(target.cloudShareId).catch(() => {
+        // Keep local soft deletion even if offline
+      });
+    }
+
+    const nextGallery = gallery.filter((i) => i.id !== id);
+    setGallery(nextGallery);
+    if (activeWallpaper.id === id && nextGallery.length > 0) {
+      setActiveWallpaper(nextGallery[0]);
+    }
+    if (trashedItem) {
+      setDeletedGallery((prev) =>
+        [trashedItem, ...prev.filter((item) => item.id !== trashedItem.id)].sort(
+          (a, b) =>
+            new Date(b.deletedAt ?? b.createdAt).getTime() -
+            new Date(a.deletedAt ?? a.createdAt).getTime()
+        )
+      );
+      showSaveNotice(
+        `Moved "${trashedItem.title}" to Recently Deleted (kept for 30 days)`
+      );
+    }
+  }
+
+  async function handleRestoreDeletedWallpaper(id: string) {
+    const restored = await restoreWallpaperItem(id);
+    if (!restored) return;
+    notifyLocalGalleryChanged("added");
+    setDeletedGallery((prev) => prev.filter((item) => item.id !== id));
+    setGallery((prev) =>
+      [restored, ...prev.filter((item) => item.id !== restored.id)].sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      )
+    );
+    showSaveNotice(`Restored "${restored.title}" to gallery`);
+  }
+
+  async function handleRestoreAllDeletedWallpapers() {
+    const restored = await restoreAllWallpaperItems();
+    if (restored.length === 0) return;
+    notifyLocalGalleryChanged("added");
+    setDeletedGallery([]);
     setGallery((prev) => {
-      const next = prev.filter((i) => i.id !== id);
-      if (activeWallpaper.id === id && next.length > 0) {
-        setActiveWallpaper(next[0]);
-      }
-      return next;
+      const existingIds = new Set(prev.map((item) => item.id));
+      const uniqueRestored = restored.filter((item) => !existingIds.has(item.id));
+      return [...uniqueRestored, ...prev].sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
     });
+    showSaveNotice(
+      `Restored ${restored.length} wallpaper${
+        restored.length === 1 ? "" : "s"
+      } to gallery`
+    );
+  }
+
+  async function handlePermanentDeleteWallpaper(id: string) {
+    const target = deletedGallery.find((item) => item.id === id);
+    await permanentlyDeleteWallpaperItem(id);
+    notifyLocalGalleryChanged("deleted");
+    setDeletedGallery((prev) => prev.filter((item) => item.id !== id));
+    if (target) {
+      showSaveNotice(`Permanently deleted "${target.title}"`);
+    }
+  }
+
+  async function handleEmptyDeletedGallery() {
+    const count = deletedGallery.length;
+    if (count === 0) return;
+    await emptyDeletedGalleryItems();
+    notifyLocalGalleryChanged("deleted");
+    setDeletedGallery([]);
+    showSaveNotice(
+      `Permanently deleted ${count} item${count === 1 ? "" : "s"} from Recently Deleted`
+    );
   }
 
   async function handleBatchRename(updates: Array<{ id: string; title: string }>) {
     await batchRenameWallpapers(updates);
+    notifyLocalGalleryChanged("renamed");
     const titleMap = new Map(updates.map((u) => [u.id, u.title]));
+
+    // Propagate renames to cloud-synced items owned by the signed-in user
+    if (cloudUser) {
+      const cloudUpdates = gallery
+        .filter(
+          (item) =>
+            titleMap.has(item.id) &&
+            item.cloudShareId &&
+            item.cloudOwnerId === cloudUser.uid
+        )
+        .map((item) =>
+          updateCloudWallpaperTitle(item.cloudShareId!, titleMap.get(item.id)!)
+        );
+      if (cloudUpdates.length > 0) {
+        void Promise.allSettled(cloudUpdates);
+      }
+    }
+
     setGallery((prev) =>
       prev.map((item) =>
         titleMap.has(item.id) ? { ...item, title: titleMap.get(item.id)! } : item
@@ -784,8 +1186,12 @@ export default function App() {
     );
   }
 
-  async function handleBatchTag(updates: Array<{ id: string; tags: string[] }>) {
+  async function handleBatchTag(
+    updates: Array<{ id: string; tags: string[] }>,
+    opts?: { silent?: boolean }
+  ) {
     await batchUpdateWallpaperTags(updates);
+    notifyLocalGalleryChanged("tagged");
     const tagMap = new Map(updates.map((u) => [u.id, u.tags]));
     setGallery((prev) =>
       prev.map((item) =>
@@ -798,16 +1204,29 @@ export default function App() {
         tags: tagMap.get(prev.id),
       }));
     }
+    if (!opts?.silent) {
+      showSaveNotice(
+        `Updated labels on ${updates.length} wallpaper${
+          updates.length === 1 ? "" : "s"
+        }`
+      );
+    }
+  }
+
+  function handleToggleAutoTag(enabled: boolean) {
+    setAutoTagEnabled(enabled);
+    saveAutoTagPreference(enabled);
     showSaveNotice(
-      `Updated labels on ${updates.length} wallpaper${
-        updates.length === 1 ? "" : "s"
-      }`
+      enabled
+        ? "AI Auto-Tag enabled for newly generated wallpapers"
+        : "AI Auto-Tag paused for new generations"
     );
   }
 
   async function handleBulkImport(newItems: WallpaperItem[]) {
     if (newItems.length === 0) return;
     await saveWallpaperItemsBatch(newItems);
+    notifyLocalGalleryChanged("added");
     setGallery((prev) => [...newItems, ...prev]);
     setActiveWallpaper(newItems[0]);
     showSaveNotice(
@@ -851,6 +1270,7 @@ export default function App() {
   async function handleCloudSignOut() {
     await signOutCloudUser();
     setCloudUser(null);
+    setIsLiveSyncConnected(false);
     showSaveNotice("Signed out of Cloud Sync");
   }
 
@@ -866,10 +1286,12 @@ export default function App() {
         cloudOwnerId: result.ownerId,
       };
       await saveWallpaperItem(updated);
+      notifyLocalGalleryChanged("updated");
       setGallery((prev) => prev.map((w) => (w.id === item.id ? updated : w)));
       if (activeWallpaper.id === item.id) {
         setActiveWallpaper(updated);
       }
+      setLastGallerySyncAt(new Date().toISOString());
       return result.publicUrl;
     } finally {
       setSyncingIds((prev) => prev.filter((id) => id !== item.id));
@@ -881,6 +1303,7 @@ export default function App() {
     setSyncingIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
     try {
       await ensureCloudSignedIn();
+      recentlyUnsyncedShareIdsRef.current.add(item.cloudShareId);
       await unsyncWallpaperFromCloud(item.cloudShareId);
       const updated: WallpaperItem = {
         ...item,
@@ -890,6 +1313,7 @@ export default function App() {
         cloudOwnerId: undefined,
       };
       await saveWallpaperItem(updated);
+      notifyLocalGalleryChanged("updated");
       setGallery((prev) => prev.map((w) => (w.id === item.id ? updated : w)));
       if (activeWallpaper.id === item.id) {
         setActiveWallpaper(updated);
@@ -939,20 +1363,102 @@ export default function App() {
   }
 
   async function handleRunDailyNow() {
-    const todayKey = new Date().toISOString().slice(0, 10);
+    const todayKey = getLocalCalendarDateKey();
     const device =
       DEVICE_TARGETS.find((d) => d.id === dailyConfig.preferredDeviceId) ?? DEVICE_TARGETS[1];
-    handleDailyConfigChange({ ...dailyConfig, lastRunDate: todayKey });
-    await runGeneration({
-      customPrompt:
-        "Poetic seasonal horizon beneath swirling twilight starlight inspired by today's atmosphere",
+    const dailyPrompt =
+      dailyConfig.blendLiveInspiration && inspiration
+        ? `Poetic horizon beneath twilight starlight shaped by ${inspiration.season.toLowerCase()} skies and ${inspiration.dailyTopic}`
+        : "Poetic seasonal horizon beneath swirling twilight starlight inspired by today's atmosphere";
+
+    const created = await runGeneration({
+      customPrompt: dailyPrompt.slice(0, 480),
       customStyle: dailyConfig.preferredStyle,
       customDeviceCat: device.category,
       customDeviceId: device.id,
       width: device.width,
       height: device.height,
+      blendInspiration: dailyConfig.blendLiveInspiration,
+      stayOnCurrentTab: true,
+      isDailyAuto: true,
     });
+
+    if (created) {
+      setDailyConfig((prev) => {
+        const updated = recordDailyRunInConfig(prev, todayKey, created.id);
+        saveDailyAutoConfig(updated);
+        return updated;
+      });
+      showSaveNotice(`Painted today's daily wallpaper: "${created.title}"`);
+    }
   }
+
+  async function handleDownloadDailyWallpaper(item: WallpaperItem) {
+    try {
+      const blob = await exportWallpaperBlob(
+        item.imageUrl,
+        item.targetWidth,
+        item.targetHeight,
+        postProcess,
+        "png"
+      );
+      const filename = buildSafeFilename(item.title, item.targetWidth, item.targetHeight, "png");
+      triggerBlobDownload(blob, filename);
+      showSaveNotice(`Saved ${filename} (${item.targetWidth} × ${item.targetHeight} px)`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Could not download daily wallpaper right now."
+      );
+    }
+  }
+
+  const savedDailyCollectionCount = useMemo(
+    () => gallery.filter((w) => w.isDailyAuto).length,
+    [gallery]
+  );
+
+  const totalDailyGeneratedCount = useMemo(
+    () =>
+      Math.max(
+        dailyConfig.totalGeneratedCount ?? (dailyConfig.lastRunDate ? 1 : 0),
+        savedDailyCollectionCount
+      ),
+    [dailyConfig.totalGeneratedCount, dailyConfig.lastRunDate, savedDailyCollectionCount]
+  );
+
+  const weeklyConsistencyData = useMemo(
+    () =>
+      buildLast7DaysConsistencyData({
+        dailyRunHistory: dailyConfig.dailyRunHistory,
+        lastRunDate: dailyConfig.lastRunDate,
+        galleryItems: gallery,
+      }),
+    [dailyConfig.dailyRunHistory, dailyConfig.lastRunDate, gallery]
+  );
+
+  const dailyWallpapers = useMemo(
+    () =>
+      gallery.filter(
+        (w) =>
+          Boolean(w.isDailyAuto) ||
+          (Boolean(dailyConfig.lastWallpaperId) && w.id === dailyConfig.lastWallpaperId)
+      ),
+    [gallery, dailyConfig.lastWallpaperId]
+  );
+
+  const latestDailyWallpaper = useMemo(() => {
+    const todayKey = getLocalCalendarDateKey();
+    if (dailyConfig.lastRunDate !== todayKey) return null;
+    if (dailyConfig.lastWallpaperId) {
+      const exact = gallery.find((w) => w.id === dailyConfig.lastWallpaperId);
+      if (exact) return exact;
+    }
+    return (
+      gallery.find(
+        (w) => !w.isCurated && getLocalCalendarDateKey(new Date(w.createdAt)) === todayKey
+      ) ?? null
+    );
+  }, [dailyConfig.lastRunDate, dailyConfig.lastWallpaperId, gallery]);
 
   return (
     <div
@@ -968,7 +1474,17 @@ export default function App() {
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         adaptiveUi={adaptiveUi}
-        adaptiveAccentHex={adaptiveAccentHex}
+        adaptivePreview={
+          adaptivePreviewTokens
+            ? {
+                primaryHex: adaptivePreviewTokens.detectedPrimaryHex,
+                accentHex: adaptivePreviewTokens.accentColor,
+                canvasHex: adaptivePreviewTokens.bgPrimary,
+                contrastHex: adaptivePreviewTokens.accentContrast,
+                wallpaperTitle: (publicWallItem ?? activeWallpaper).title,
+              }
+            : null
+        }
         onToggleAdaptiveUi={() => setAdaptiveUi((prev) => !prev)}
       />
 
@@ -1168,6 +1684,7 @@ export default function App() {
                   onOpenSetup={() => setActiveTab("setup")}
                   onOpenLightbox={() => setLightboxItem(activeWallpaper)}
                   onOpenShare={() => setShareTarget(activeWallpaper)}
+                  onNotify={showSaveNotice}
                 />
               </div>
             </div>
@@ -1180,6 +1697,10 @@ export default function App() {
             activeId={activeWallpaper.id}
             cloudUser={cloudUser}
             syncingIds={syncingIds}
+            isLiveSyncConnected={isLiveSyncConnected}
+            lastSyncAt={lastGallerySyncAt}
+            isManualSyncing={isManualSyncing}
+            onManualSyncRefresh={refreshLocalAndCloudGallery}
             onCloudSignIn={handleCloudSignIn}
             onCloudSignOut={handleCloudSignOut}
             onCloudSync={handleCloudSync}
@@ -1210,9 +1731,16 @@ export default function App() {
             }
             onShare={(item) => setShareTarget(item)}
             onDelete={handleDeleteWallpaper}
+            deletedItems={deletedGallery}
+            onRestoreDeleted={handleRestoreDeletedWallpaper}
+            onRestoreAllDeleted={handleRestoreAllDeletedWallpapers}
+            onPermanentDelete={handlePermanentDeleteWallpaper}
+            onEmptyDeleted={handleEmptyDeletedGallery}
             onBatchRename={handleBatchRename}
             onBatchTag={handleBatchTag}
             onBulkImport={handleBulkImport}
+            autoTagEnabled={autoTagEnabled}
+            onToggleAutoTag={handleToggleAutoTag}
           />
         )}
 
@@ -1231,8 +1759,22 @@ export default function App() {
             onChangeConfig={handleDailyConfigChange}
             inspiration={inspiration}
             onRefreshInspiration={() => refreshInspiration(true)}
+            isRefreshingInspiration={isRefreshingInspiration}
+            inspirationError={inspirationError}
             onRunDailyNow={handleRunDailyNow}
             isGenerating={isGenerating}
+            errorMessage={errorMessage}
+            onDismissError={() => setErrorMessage(null)}
+            latestDailyWallpaper={latestDailyWallpaper}
+            dailyWallpapers={dailyWallpapers}
+            totalDailyGeneratedCount={totalDailyGeneratedCount}
+            savedDailyCollectionCount={savedDailyCollectionCount}
+            weeklyConsistencyData={weeklyConsistencyData}
+            theme={theme}
+            onOpenInStudio={handleSelectFromGallery}
+            onDownloadWallpaper={handleDownloadDailyWallpaper}
+            onShare={(item) => setShareTarget(item)}
+            onNotify={showSaveNotice}
           />
         )}
           </>

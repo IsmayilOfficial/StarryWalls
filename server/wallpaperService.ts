@@ -31,6 +31,7 @@ export interface GenerateWallpaperRequest {
   referenceImageBase64?: string;
   referenceMimeType?: string;
   variationNote?: string;
+  autoTag?: boolean;
 }
 
 export interface GenerateWallpaperResult {
@@ -39,6 +40,17 @@ export interface GenerateWallpaperResult {
   enhancedPrompt: string;
   aspectRatioUsed: string;
   modelUsed: string;
+  tags?: string[];
+}
+
+export interface AutoTagRequest {
+  title?: string;
+  prompt: string;
+  enhancedPrompt?: string;
+  stylePreset: StylePresetName;
+  deviceCategory?: "windows" | "android" | "custom";
+  palette?: string[];
+  imageDataUrl?: string;
 }
 
 const STYLE_DIRECTIONS: Record<StylePresetName, string> = {
@@ -136,9 +148,25 @@ export function extractErrorStatus(err: unknown): number {
 
 export function formatFriendlyGeminiError(err: unknown): { status: number; message: string } {
   const status = extractErrorStatus(err);
-  const rawMessage = err instanceof Error ? err.message : String(err);
+  let rawMessage = err instanceof Error ? err.message : String(err);
 
-  if (err instanceof GeminiConfigError || status === 400 && rawMessage.includes("API_KEY_INVALID")) {
+  // Unwrap JSON-encoded upstream error payloads from @google/genai if present
+  if (rawMessage.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawMessage) as {
+        error?: { message?: string; status?: string; code?: number };
+        message?: string;
+      };
+      const extracted = parsed.error?.message || parsed.message;
+      if (typeof extracted === "string" && extracted.trim()) {
+        rawMessage = extracted.trim();
+      }
+    } catch {
+      // Keep original message if not valid JSON
+    }
+  }
+
+  if (err instanceof GeminiConfigError || (status === 400 && rawMessage.includes("API_KEY_INVALID"))) {
     return {
       status: 400,
       message:
@@ -157,6 +185,13 @@ export function formatFriendlyGeminiError(err: unknown): { status: number; messa
       status: 429,
       message:
         "Image generation reached its rate limit or requires a paid-tier API key. You can wait a moment to retry, or select a billing-enabled key in Settings > Secrets.",
+    };
+  }
+  if (status === 503 || rawMessage.includes("UNAVAILABLE")) {
+    return {
+      status: 503,
+      message:
+        "The Gemini image model is temporarily experiencing high demand. Please wait a few seconds and try again.",
     };
   }
   if (status === 404) {
@@ -303,6 +338,131 @@ Rewrite this into a master-level image generation prompt (60-95 words) specifyin
   }
 }
 
+const GENERIC_FILLER_TAGS = new Set([
+  "wallpaper",
+  "wallpapers",
+  "background",
+  "backgrounds",
+  "image",
+  "images",
+  "picture",
+  "photo",
+  "artwork",
+  "art",
+  "ai",
+  "generated",
+  "digital-art",
+]);
+
+export function sanitizeGeneratedTags(rawTags: unknown): string[] {
+  if (!Array.isArray(rawTags)) return [];
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of rawTags) {
+    if (typeof raw !== "string") continue;
+    const normalized = raw
+      .trim()
+      .toLowerCase()
+      .replace(/^#+/, "")
+      .replace(/[\s_]+/g, "-")
+      .replace(/[^a-z0-9-]/g, "")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 24);
+
+    if (normalized.length < 2) continue;
+    if (GENERIC_FILLER_TAGS.has(normalized)) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    cleaned.push(normalized);
+    if (cleaned.length >= 6) break;
+  }
+
+  return cleaned;
+}
+
+/**
+ * Analyzes a wallpaper's prompt, style metadata, and visual image content using
+ * gemini-4-hydrogen to produce concise, searchable descriptive tags.
+ */
+export async function generateWallpaperTags(req: AutoTagRequest): Promise<string[]> {
+  const ai = getGeminiClient();
+
+  const parts: Array<
+    { text: string } | { inlineData: { data: string; mimeType: string } }
+  > = [];
+
+  if (typeof req.imageDataUrl === "string") {
+    const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
+      req.imageDataUrl
+    );
+    if (match) {
+      parts.push({
+        inlineData: {
+          mimeType: match[1],
+          data: match[2],
+        },
+      });
+    }
+  }
+
+  const paletteLine =
+    Array.isArray(req.palette) && req.palette.length > 0
+      ? `Dominant palette hexes: ${req.palette.slice(0, 5).join(", ")}`
+      : "";
+
+  parts.push({
+    text: `Analyze this wallpaper's visual content (if image attached) and creative prompt metadata to generate 5 to 6 concise, descriptive tags for gallery search and organization.
+
+Title: "${req.title || "Untitled Wallpaper"}"
+Style preset: ${req.stylePreset}
+Device target: ${req.deviceCategory || "windows"}
+Prompt: "${req.prompt}"
+${req.enhancedPrompt ? `Enhanced description: "${req.enhancedPrompt}"` : ""}
+${paletteLine}
+
+Guidelines:
+- Focus on specific visual subjects, setting, lighting/time of day, mood, dominant colors, and artistic technique (e.g., "cobalt-sky", "cypress", "golden-moon", "alpine-lake", "impasto", "nocturne", "neon-rain", "minimalist").
+- Keep each tag to 1 or 2 lowercase words joined by a hyphen.
+- Avoid generic filler words like "wallpaper", "background", "image", or "ai".`,
+  });
+
+  const response = await withRetry(() =>
+    ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: { parts },
+      config: {
+        systemInstruction:
+          "You are an expert visual archivist and art curator. Return strict JSON containing 5 to 6 concise lowercase descriptive tags.",
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            tags: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.STRING,
+                description:
+                  "Concise lowercase hyphenated tag (1-2 words, e.g. cobalt-sky, cypress, nocturne).",
+              },
+              description: "5 to 6 distinct descriptive tags for the wallpaper.",
+            },
+          },
+          required: ["tags"],
+        },
+      },
+    })
+  );
+
+  try {
+    const parsed = JSON.parse((response.text ?? "{}").trim()) as { tags?: unknown };
+    return sanitizeGeneratedTags(parsed.tags);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Generates or varies a wallpaper image via Gemini image models.
  */
@@ -315,24 +475,46 @@ export async function generateWallpaper(
   let finalPrompt = req.prompt;
 
   if (req.autoEnhance) {
-    const enhanced = await enhanceWallpaperPrompt({
-      prompt: req.prompt,
-      stylePreset: req.stylePreset,
-      deviceCategory: req.deviceCategory,
-      targetWidth: req.targetWidth,
-      targetHeight: req.targetHeight,
-      inspiration: req.inspiration,
-      blendInspiration: req.blendInspiration,
-    });
-    title = enhanced.title;
-    finalPrompt = enhanced.enhancedPrompt;
+    try {
+      const enhanced = await enhanceWallpaperPrompt({
+        prompt: req.prompt,
+        stylePreset: req.stylePreset,
+        deviceCategory: req.deviceCategory,
+        targetWidth: req.targetWidth,
+        targetHeight: req.targetHeight,
+        inspiration: req.inspiration,
+        blendInspiration: req.blendInspiration,
+      });
+      title = enhanced.title;
+      finalPrompt = enhanced.enhancedPrompt;
+    } catch (enhanceErr) {
+      const enhanceStatus = extractErrorStatus(enhanceErr);
+      if (enhanceErr instanceof GeminiConfigError || enhanceStatus === 400 || enhanceStatus === 403) {
+        throw enhanceErr;
+      }
+      const styleDesc = STYLE_DIRECTIONS[req.stylePreset];
+      const safeZone =
+        req.deviceCategory === "android" || req.targetHeight > req.targetWidth
+          ? "centered subject in safe zone away from top clock and bottom navigation bar"
+          : "clean widescreen composition";
+      const inspirationCue =
+        req.blendInspiration && req.inspiration
+          ? `, ${req.inspiration.blendedSeed}`
+          : "";
+      title = "Starlit Daily Study";
+      finalPrompt = `${req.prompt}, ${styleDesc}, ${safeZone}${inspirationCue}, no text, no watermark`;
+    }
   } else {
     const styleDesc = STYLE_DIRECTIONS[req.stylePreset];
     const safeZone =
       req.deviceCategory === "android" || req.targetHeight > req.targetWidth
         ? "centered subject in safe zone away from top clock and bottom navigation bar"
         : "clean widescreen composition";
-    finalPrompt = `${req.prompt}, ${styleDesc}, ${safeZone}, no text, no watermark`;
+    const inspirationCue =
+      req.blendInspiration && req.inspiration
+        ? `, ${req.inspiration.blendedSeed}`
+        : "";
+    finalPrompt = `${req.prompt}, ${styleDesc}, ${safeZone}${inspirationCue}, no text, no watermark`;
   }
 
   const useProModel = Boolean(req.highResolutionMode);
@@ -375,12 +557,34 @@ export async function generateWallpaper(
   for (const part of response.candidates?.[0]?.content?.parts ?? []) {
     if (part.inlineData?.data) {
       const mime = part.inlineData.mimeType ?? "image/png";
+      const imageDataUrl = `data:${mime};base64,${part.inlineData.data}`;
+
+      let tags: string[] | undefined;
+      if (req.autoTag !== false) {
+        try {
+          const generatedTags = await generateWallpaperTags({
+            title,
+            prompt: req.prompt,
+            enhancedPrompt: finalPrompt,
+            stylePreset: req.stylePreset,
+            deviceCategory: req.deviceCategory,
+            imageDataUrl,
+          });
+          if (generatedTags.length > 0) {
+            tags = generatedTags;
+          }
+        } catch {
+          // Non-fatal: GalleryView can still auto-tag on demand if tagging fails transiently
+        }
+      }
+
       return {
-        imageDataUrl: `data:${mime};base64,${part.inlineData.data}`,
+        imageDataUrl,
         title,
         enhancedPrompt: finalPrompt,
         aspectRatioUsed: aspectRatio,
         modelUsed: model,
+        ...(tags ? { tags } : {}),
       };
     }
   }

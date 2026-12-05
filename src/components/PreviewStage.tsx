@@ -13,14 +13,27 @@ import {
   Monitor,
   Move,
   Palette,
+  Ratio,
   RefreshCw,
   Share2,
   Smartphone,
   Sparkles,
   Waves,
+  Zap,
 } from "lucide-react";
 import { ARTISTIC_FILTERS } from "../constants/presets";
+import {
+  AspectRatioGuide,
+  computeAspectGuideGeometry,
+  formatTargetAspectLabel,
+  getCategoryAspectGuides,
+} from "../utils/aspectGuides";
 import { getImpastoTextureDataUrl } from "../utils/impastoTexture";
+import {
+  buildWindowsWallpaperScript,
+  downloadTextFile,
+  shareImageBlobToAndroid,
+} from "../utils/wallpaperHelpers";
 import {
   buildSafeFilename,
   computeSmartCrop,
@@ -57,6 +70,7 @@ interface PreviewStageProps {
   onOpenSetup: () => void;
   onOpenLightbox: () => void;
   onOpenShare: () => void;
+  onNotify?: (message: string) => void;
 }
 
 function SafeZoneGridOverlay({
@@ -211,6 +225,108 @@ function SafeZoneGridOverlay({
   );
 }
 
+function AspectRatioOverlay({
+  guides,
+  focusedGuideId,
+  targetWidth,
+  targetHeight,
+  compact = false,
+}: {
+  guides: AspectRatioGuide[];
+  focusedGuideId: string;
+  targetWidth: number;
+  targetHeight: number;
+  compact?: boolean;
+}) {
+  const isSingleFocus = focusedGuideId !== "all";
+  const visibleGuides = isSingleFocus
+    ? guides.filter((g) => g.id === focusedGuideId)
+    : guides;
+
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+    >
+      {visibleGuides.map((guide) => {
+        const geom = computeAspectGuideGeometry(
+          guide.ratioValue,
+          targetWidth,
+          targetHeight
+        );
+
+        const cornerPosClass =
+          isSingleFocus
+            ? "top-2 left-2.5"
+            : guide.cornerSlot === "top-left"
+              ? "top-2 left-2.5"
+              : guide.cornerSlot === "bottom-left"
+                ? "bottom-2 left-2.5"
+                : guide.cornerSlot === "bottom-right"
+                  ? "bottom-2 right-2.5"
+                  : "top-2 left-1/2 -translate-x-1/2";
+
+        return (
+          <div
+            key={guide.id}
+            style={{
+              left: `${geom.leftPct}%`,
+              top: `${geom.topPct}%`,
+              width: `${geom.widthPct}%`,
+              height: `${geom.heightPct}%`,
+              boxShadow: isSingleFocus
+                ? "0 0 0 9999px rgba(4, 9, 24, 0.52)"
+                : undefined,
+            }}
+            className={`absolute transition-all duration-150 ${
+              isSingleFocus
+                ? "border-2 border-amber-300"
+                : `border border-dashed ${guide.borderClass}`
+            }`}
+          >
+            {/* Subtle corner alignment ticks */}
+            <span className="absolute -top-[1px] -left-[1px] h-2.5 w-2.5 border-t-2 border-l-2 border-white/85" />
+            <span className="absolute -top-[1px] -right-[1px] h-2.5 w-2.5 border-t-2 border-r-2 border-white/85" />
+            <span className="absolute -bottom-[1px] -left-[1px] h-2.5 w-2.5 border-b-2 border-l-2 border-white/85" />
+            <span className="absolute -bottom-[1px] -right-[1px] h-2.5 w-2.5 border-b-2 border-r-2 border-white/85" />
+
+            <div
+              className={`absolute ${cornerPosClass} flex items-center gap-1.5 rounded px-1.5 py-0.5 font-mono-spec text-[10px] font-semibold backdrop-blur-sm shadow-sm whitespace-nowrap ${
+                isSingleFocus
+                  ? "bg-slate-950/85 text-amber-200 border border-amber-300/60"
+                  : guide.labelBgClass
+              }`}
+            >
+              <span>{guide.label}</span>
+              {!compact && isSingleFocus && (
+                <>
+                  <span aria-hidden="true" className="opacity-50">
+                    ·
+                  </span>
+                  <span className="font-sans font-medium text-white/90">
+                    {guide.deviceNote}
+                  </span>
+                  <span aria-hidden="true" className="opacity-50">
+                    ·
+                  </span>
+                  <span className="text-amber-300">
+                    {geom.isExactMatch ? "Current target" : `${geom.visibleAreaPct}% area`}
+                  </span>
+                </>
+              )}
+              {!compact && !isSingleFocus && geom.isExactMatch && (
+                <span className="font-sans text-[9px] font-medium text-white/80">
+                  Target
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function PreviewStage({
   wallpaper,
   deviceCategory,
@@ -228,6 +344,7 @@ export function PreviewStage({
   onOpenSetup,
   onOpenLightbox,
   onOpenShare,
+  onNotify,
 }: PreviewStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cropStageRef = useRef<HTMLDivElement | null>(null);
@@ -241,7 +358,13 @@ export function PreviewStage({
 
   const [renderError, setRenderError] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
+  const [isQuickSetting, setIsQuickSetting] = useState<boolean>(false);
+  const [quickSetDone, setQuickSetDone] = useState<boolean>(false);
+  const [quickSetFeedback, setQuickSetFeedback] = useState<string | null>(null);
   const [animatedPreview, setAnimatedPreview] = useState<boolean>(false);
+  const [aspectOverlayOpen, setAspectOverlayOpen] = useState<boolean>(false);
+  const [focusedAspectId, setFocusedAspectId] = useState<string>("all");
+  const [hoveredAspectId, setHoveredAspectId] = useState<string | null>(null);
   const [cropOverlay, setCropOverlay] = useState<boolean>(false);
   const [isDraggingCrop, setIsDraggingCrop] = useState<boolean>(false);
   const [srcDimensions, setSrcDimensions] = useState<{ width: number; height: number } | null>(null);
@@ -262,6 +385,26 @@ export function PreviewStage({
 
   const isPortrait = targetHeight > targetWidth;
   const aspectRatioCss = `${targetWidth} / ${targetHeight}`;
+  const targetAspectLabel = useMemo(
+    () => formatTargetAspectLabel(targetWidth, targetHeight),
+    [targetWidth, targetHeight]
+  );
+  const categoryAspectGuides = useMemo(
+    () => getCategoryAspectGuides(deviceCategory, targetWidth, targetHeight),
+    [deviceCategory, targetWidth, targetHeight]
+  );
+
+  useEffect(() => {
+    if (
+      focusedAspectId !== "all" &&
+      !categoryAspectGuides.some((g) => g.id === focusedAspectId)
+    ) {
+      setFocusedAspectId("all");
+    }
+    setHoveredAspectId(null);
+  }, [categoryAspectGuides, focusedAspectId]);
+
+  const activeVisualAspectId = hoveredAspectId ?? focusedAspectId;
   const activeFilterMeta = ARTISTIC_FILTERS.find((f) => f.id === postProcess.artisticFilter);
   const activeCssFilter = getArtisticCssFilter(postProcess.artisticFilter);
 
@@ -458,6 +601,77 @@ export function PreviewStage({
     }
   }
 
+  function showQuickSetFeedback(message: string) {
+    setQuickSetDone(true);
+    setQuickSetFeedback(message);
+    onNotify?.(message);
+    window.setTimeout(() => {
+      setQuickSetDone(false);
+    }, 2200);
+    window.setTimeout(() => {
+      setQuickSetFeedback((curr) => (curr === message ? null : curr));
+    }, 6000);
+  }
+
+  async function handleQuickSet() {
+    if (isQuickSetting) return;
+    setIsQuickSetting(true);
+    setQuickSetFeedback(null);
+    try {
+      const blob = await exportWallpaperBlob(
+        wallpaper.imageUrl,
+        targetWidth,
+        targetHeight,
+        postProcess,
+        "png"
+      );
+      const filename = buildSafeFilename(wallpaper.title, targetWidth, targetHeight, "png");
+      const preferMobileShare =
+        deviceCategory === "android" || (deviceCategory === "custom" && isPortrait);
+
+      if (preferMobileShare) {
+        try {
+          const shared = await shareImageBlobToAndroid(blob, filename, wallpaper.title);
+          if (shared) {
+            showQuickSetFeedback(
+              `Opened device share sheet for "${wallpaper.title}" — choose Wallpaper or Photos.`
+            );
+            return;
+          }
+        } catch (err) {
+          if ((err as Error)?.name === "AbortError") {
+            return;
+          }
+        }
+        triggerBlobDownload(blob, filename);
+        showQuickSetFeedback(
+          `Downloaded ${filename} (${targetWidth} × ${targetHeight} px) — open it in Photos or Files and tap "Use as wallpaper".`
+        );
+        return;
+      }
+
+      if (deviceCategory === "windows") {
+        triggerBlobDownload(blob, filename);
+        downloadTextFile(buildWindowsWallpaperScript(filename), "StarryWalls-SetWallpaper.ps1");
+        showQuickSetFeedback(
+          `Downloaded ${filename} and StarryWalls-SetWallpaper.ps1 — right-click the script and select "Run with PowerShell".`
+        );
+        return;
+      }
+
+      triggerBlobDownload(blob, filename);
+      showQuickSetFeedback(
+        `Downloaded ${filename} (${targetWidth} × ${targetHeight} px) — ready to apply in your system wallpaper settings.`
+      );
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : "Could not prepare wallpaper for quick set.";
+      setQuickSetFeedback(errMsg);
+    } finally {
+      setIsQuickSetting(false);
+    }
+  }
+
   return (
     <section
       aria-label="Wallpaper preview stage"
@@ -626,6 +840,17 @@ export function PreviewStage({
                   <SafeZoneGridOverlay
                     deviceCategory={deviceCategory}
                     isPortrait={isPortrait}
+                    compact
+                  />
+                )}
+
+                {/* Dynamic Aspect Ratio Guides inside kept crop region */}
+                {aspectOverlayOpen && (
+                  <AspectRatioOverlay
+                    guides={categoryAspectGuides}
+                    focusedGuideId={activeVisualAspectId}
+                    targetWidth={targetWidth}
+                    targetHeight={targetHeight}
                     compact
                   />
                 )}
@@ -802,6 +1027,16 @@ export function PreviewStage({
               />
             )}
 
+            {/* Dynamic Device-Category Aspect Ratio Guides Overlay */}
+            {aspectOverlayOpen && (
+              <AspectRatioOverlay
+                guides={categoryAspectGuides}
+                focusedGuideId={activeVisualAspectId}
+                targetWidth={targetWidth}
+                targetHeight={targetHeight}
+              />
+            )}
+
             {/* Loading overlay during active AI generation */}
             {isGenerating && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#071029]/75 backdrop-blur-sm text-center px-6">
@@ -891,6 +1126,18 @@ export function PreviewStage({
                   </span>
                 </>
               )}
+              {aspectOverlayOpen && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Aspect Guides (
+                    {activeVisualAspectId === "all"
+                      ? targetAspectLabel
+                      : activeVisualAspectId}
+                    )
+                  </span>
+                </>
+              )}
               {postProcess.watermarkEnabled && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -935,6 +1182,27 @@ export function PreviewStage({
             >
               <Grid3X3 className="h-3.5 w-3.5" />
               <span>Safe-Zone Grid</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAspectOverlayOpen((prev) => !prev)}
+              aria-pressed={aspectOverlayOpen}
+              title={`Toggle common ${
+                deviceCategory === "windows"
+                  ? "desktop (16:9, 16:10, 21:9, 3:2)"
+                  : deviceCategory === "android"
+                    ? "phone (9:16, 9:19.5, 9:20, 9:21)"
+                    : "custom"
+              } aspect ratio visual overlays`}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                aspectOverlayOpen
+                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                  : "border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e]"
+              }`}
+            >
+              <Ratio className="h-3.5 w-3.5" />
+              <span>Aspect Guides</span>
             </button>
 
             <button
@@ -1032,6 +1300,103 @@ export function PreviewStage({
           </div>
         </div>
 
+        {/* Dynamic Device-Category Aspect Ratio Selector Bar */}
+        {aspectOverlayOpen && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-blue-300/15 bg-slate-50 dark:bg-[#09122e] px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-amber-100 mr-1">
+                <Ratio className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                <span>
+                  {deviceCategory === "windows"
+                    ? "Desktop Ratios"
+                    : deviceCategory === "android"
+                      ? "Phone Ratios"
+                      : "Custom Ratios"}
+                </span>
+              </span>
+
+              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setFocusedAspectId("all")}
+                  onMouseEnter={() => setHoveredAspectId(null)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    focusedAspectId === "all"
+                      ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  All Guides
+                </button>
+                {categoryAspectGuides.map((guide) => {
+                  const active = focusedAspectId === guide.id;
+                  const geom = computeAspectGuideGeometry(
+                    guide.ratioValue,
+                    targetWidth,
+                    targetHeight
+                  );
+                  return (
+                    <button
+                      key={guide.id}
+                      type="button"
+                      onClick={() =>
+                        setFocusedAspectId((curr) => (curr === guide.id ? "all" : guide.id))
+                      }
+                      onMouseEnter={() => setHoveredAspectId(guide.id)}
+                      onMouseLeave={() => setHoveredAspectId(null)}
+                      title={`${guide.label} · ${guide.deviceNote} (${
+                        geom.isExactMatch ? "Exact current target" : `${geom.visibleAreaPct}% visible area`
+                      })`}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-mono-spec text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      <span>{guide.label}</span>
+                      {geom.isExactMatch && (
+                        <span
+                          className={`font-sans text-[10px] font-medium ${
+                            active
+                              ? "text-amber-100 dark:text-[#071029]/80"
+                              : "text-blue-700 dark:text-amber-300"
+                          }`}
+                        >
+                          Target
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-blue-200/80">
+              <span>Current:</span>
+              <span className="font-mono-spec font-semibold text-slate-900 dark:text-amber-200">
+                {targetAspectLabel}
+              </span>
+              {activeVisualAspectId !== "all" && (() => {
+                const match = categoryAspectGuides.find((g) => g.id === activeVisualAspectId);
+                if (!match) return null;
+                const geom = computeAspectGuideGeometry(
+                  match.ratioValue,
+                  targetWidth,
+                  targetHeight
+                );
+                return (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {match.deviceNote} ({geom.isExactMatch ? "100% match" : `${geom.visibleAreaPct}% area`})
+                    </span>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        )}
+
         {/* Optional Watermark Position & Opacity Bar */}
         {postProcess.watermarkEnabled && (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200/80 dark:border-blue-300/15 bg-slate-50 dark:bg-[#09122e] px-3.5 py-2.5">
@@ -1104,37 +1469,78 @@ export function PreviewStage({
         )}
 
         {/* Download & Set as Wallpaper Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 dark:bg-[#09122e] border border-slate-200/80 dark:border-blue-300/12 px-3.5 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-600 dark:text-blue-200/80 mr-1">
-              Download exact {targetWidth}×{targetHeight}:
-            </span>
-            {(["png", "jpeg", "webp"] as ExportFormat[]).map((fmt) => (
+        <div className="flex flex-col gap-2.5 rounded-xl bg-slate-50 dark:bg-[#09122e] border border-slate-200/80 dark:border-blue-300/12 px-3.5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-slate-600 dark:text-blue-200/80 mr-1">
+                Download exact {targetWidth}×{targetHeight}:
+              </span>
+              {(["png", "jpeg", "webp"] as ExportFormat[]).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  disabled={exportingFormat !== null || isQuickSetting}
+                  onClick={() => handleDownload(fmt)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 dark:hover:border-amber-400/50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  <Download className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                  <span>{exportingFormat === fmt ? "Saving..." : fmt === "jpeg" ? "JPG" : fmt.toUpperCase()}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
               <button
-                key={fmt}
                 type="button"
-                disabled={exportingFormat !== null}
-                onClick={() => handleDownload(fmt)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 dark:hover:border-amber-400/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                disabled={isQuickSetting || exportingFormat !== null}
+                onClick={() => void handleQuickSet()}
+                title={
+                  deviceCategory === "windows"
+                    ? "Immediately download exact PNG and Windows PowerShell wallpaper setter script"
+                    : deviceCategory === "android" || isPortrait
+                      ? "Open browser wallpaper share sheet or download exact PNG"
+                      : "Immediately download exact-dimension PNG for your OS display settings"
+                }
+                className="adaptive-accent-cta inline-flex items-center gap-1.5 rounded-lg bg-blue-900 dark:bg-amber-400 px-4 py-2 text-xs font-semibold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               >
-                <Download className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
-                <span>{exportingFormat === fmt ? "Saving..." : fmt === "jpeg" ? "JPG" : fmt.toUpperCase()}</span>
+                {quickSetDone ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Zap className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isQuickSetting
+                    ? "Preparing..."
+                    : quickSetDone
+                      ? "Ready"
+                      : "Quick Set"}
+                </span>
               </button>
-            ))}
+
+              <button
+                type="button"
+                onClick={onOpenSetup}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 dark:hover:border-amber-400/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+              >
+                {isPortrait ? (
+                  <Smartphone className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                ) : (
+                  <Monitor className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                )}
+                <span>Set as Wallpaper</span>
+              </button>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenSetup}
-            className="adaptive-accent-cta inline-flex items-center gap-2 rounded-lg bg-blue-900 dark:bg-amber-400 px-4 py-2 text-xs font-semibold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-          >
-            {isPortrait ? (
-              <Smartphone className="h-3.5 w-3.5" />
-            ) : (
-              <Monitor className="h-3.5 w-3.5" />
-            )}
-            <span>Set as Wallpaper</span>
-          </button>
+          {quickSetFeedback && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="border-t border-slate-200/70 dark:border-blue-300/12 pt-2 text-xs font-medium text-blue-900 dark:text-amber-200/95"
+            >
+              {quickSetFeedback}
+            </p>
+          )}
         </div>
 
         {/* Extracted 5-Color Palette Strip */}

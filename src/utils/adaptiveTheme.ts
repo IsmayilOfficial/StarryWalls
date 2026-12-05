@@ -10,6 +10,8 @@ export interface AdaptiveThemeTokens {
   glow2: string;
   glow3: string;
   dominantHex: string;
+  detectedPrimaryHex: string;
+  detectedAccentHex: string;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -169,6 +171,8 @@ export function computeAdaptiveThemeTokens(
       glow2: `rgba(${accentRgb[0]}, ${accentRgb[1]}, ${accentRgb[2]}, 0.14)`,
       glow3: `rgba(${secondaryGlow.rgb[0]}, ${secondaryGlow.rgb[1]}, ${secondaryGlow.rgb[2]}, 0.24)`,
       dominantHex: accentSource.hex,
+      detectedPrimaryHex: baseSource.hex,
+      detectedAccentHex: accentSource.hex,
     };
   }
 
@@ -193,6 +197,8 @@ export function computeAdaptiveThemeTokens(
     glow2: `rgba(${accentRgb[0]}, ${accentRgb[1]}, ${accentRgb[2]}, 0.1)`,
     glow3: `rgba(${secondaryGlow.rgb[0]}, ${secondaryGlow.rgb[1]}, ${secondaryGlow.rgb[2]}, 0.12)`,
     dominantHex: accentSource.hex,
+    detectedPrimaryHex: baseSource.hex,
+    detectedAccentHex: accentSource.hex,
   };
 }
 

@@ -1,10 +1,12 @@
 import { User, signInWithPopup, signOut } from "firebase/auth";
 import {
+  DocumentChange,
   collection,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -280,3 +282,133 @@ export async function listUserSyncedShareMap(
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+export interface CloudSyncedWallpaperRecord {
+  shareId: string;
+  localWallpaperId: string;
+  ownerId: string;
+  title: string;
+  prompt: string;
+  enhancedPrompt: string;
+  stylePreset: StylePresetId;
+  deviceCategory: DeviceCategory;
+  deviceId: string;
+  targetWidth: number;
+  targetHeight: number;
+  imageDataUrl: string;
+  palette: string[];
+  createdAt: string;
+  updatedAt: string;
+  publicUrl: string;
+}
+
+export interface CloudSnapshotEvent {
+  records: CloudSyncedWallpaperRecord[];
+  changes: Array<{
+    type: DocumentChange["type"];
+    shareId: string;
+    record: CloudSyncedWallpaperRecord;
+  }>;
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
+function mapSnapshotDoc(
+  shareId: string,
+  data: Record<string, unknown>
+): CloudSyncedWallpaperRecord {
+  const createdAtObj = data.createdAt as { toDate?: () => Date } | undefined;
+  const updatedAtObj = data.updatedAt as { toDate?: () => Date } | undefined;
+
+  const createdAt =
+    createdAtObj && typeof createdAtObj.toDate === "function"
+      ? createdAtObj.toDate().toISOString()
+      : new Date().toISOString();
+  const updatedAt =
+    updatedAtObj && typeof updatedAtObj.toDate === "function"
+      ? updatedAtObj.toDate().toISOString()
+      : createdAt;
+
+  return {
+    shareId,
+    localWallpaperId:
+      typeof data.localWallpaperId === "string" && VALID_ID_REGEX.test(data.localWallpaperId)
+        ? data.localWallpaperId
+        : shareId,
+    ownerId: typeof data.ownerId === "string" ? data.ownerId : "",
+    title: String(data.title ?? "Starlit Study"),
+    prompt: String(data.prompt ?? ""),
+    enhancedPrompt: String(data.enhancedPrompt ?? data.prompt ?? ""),
+    stylePreset: (data.stylePreset as StylePresetId) ?? "Van Gogh Swirls",
+    deviceCategory: (data.deviceCategory as DeviceCategory) ?? "windows",
+    deviceId: String(data.deviceId ?? "win-1440p"),
+    targetWidth: Number(data.targetWidth ?? 2560),
+    targetHeight: Number(data.targetHeight ?? 1440),
+    imageDataUrl: String(data.imageDataUrl ?? ""),
+    palette: Array.isArray(data.palette) ? data.palette.map(String) : [],
+    createdAt,
+    updatedAt,
+    publicUrl: buildPublicWallpaperUrl(shareId),
+  };
+}
+
+export function subscribeToUserCloudWallpapers(
+  uid: string,
+  onUpdate: (event: CloudSnapshotEvent) => void
+): () => void {
+  const q = query(collection(db, COLLECTION_NAME), where("ownerId", "==", uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const records: CloudSyncedWallpaperRecord[] = snap.docs.map((docSnap) =>
+        mapSnapshotDoc(docSnap.id, docSnap.data() as Record<string, unknown>)
+      );
+      const changes = snap.docChanges().map((change) => ({
+        type: change.type,
+        shareId: change.doc.id,
+        record: mapSnapshotDoc(change.doc.id, change.doc.data() as Record<string, unknown>),
+      }));
+      onUpdate({
+        records,
+        changes,
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
+    }
+  );
+}
+
+export async function fetchUserCloudWallpapers(
+  uid: string
+): Promise<CloudSyncedWallpaperRecord[]> {
+  try {
+    const q = query(collection(db, COLLECTION_NAME), where("ownerId", "==", uid));
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) =>
+      mapSnapshotDoc(docSnap.id, docSnap.data() as Record<string, unknown>)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
+  }
+}
+
+export async function updateCloudWallpaperTitle(
+  shareId: string,
+  title: string
+): Promise<void> {
+  if (!VALID_ID_REGEX.test(shareId)) return;
+  const safeTitle = (title.trim() || "Starlit Study").slice(0, 80);
+  const path = `${COLLECTION_NAME}/${shareId}`;
+  try {
+    await updateDoc(doc(db, COLLECTION_NAME, shareId), {
+      title: safeTitle,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+

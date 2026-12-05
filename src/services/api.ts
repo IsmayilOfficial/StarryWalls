@@ -71,6 +71,7 @@ export async function requestGenerateWallpaper(params: {
   targetWidth: number;
   targetHeight: number;
   autoEnhance: boolean;
+  autoTag?: boolean;
   blendInspiration: boolean;
   highResolutionMode?: boolean;
   referenceDataUrl?: string;
@@ -81,6 +82,7 @@ export async function requestGenerateWallpaper(params: {
   enhancedPrompt: string;
   aspectRatioUsed: string;
   modelUsed: string;
+  tags?: string[];
   inspiration?: DailyInspiration | null;
 }> {
   const res = await fetch("/api/generate-wallpaper", {
@@ -89,6 +91,23 @@ export async function requestGenerateWallpaper(params: {
     body: JSON.stringify(params),
   });
   return parseJsonOrThrow(res);
+}
+
+export async function requestAutoTagWallpaper(params: {
+  title?: string;
+  prompt: string;
+  enhancedPrompt?: string;
+  stylePreset: StylePresetId;
+  deviceCategory?: DeviceCategory;
+  palette?: string[];
+  imageDataUrl?: string;
+}): Promise<{ tags: string[] }> {
+  const res = await fetch("/api/auto-tag", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  return parseJsonOrThrow<{ tags: string[] }>(res);
 }
 
 export async function requestSocialCaption(params: {
@@ -105,3 +124,36 @@ export async function requestSocialCaption(params: {
   });
   return parseJsonOrThrow<{ caption: string }>(res);
 }
+
+export async function postWallpaperToDiscordWebhook(params: {
+  webhookUrl: string;
+  title: string;
+  prompt: string;
+  stylePreset: StylePresetId;
+  targetWidth: number;
+  targetHeight: number;
+  caption: string;
+  palette?: string[];
+  cloudUrl?: string;
+  imageDataUrl?: string;
+}): Promise<{ ok: boolean; attachedImage: boolean }> {
+  const res = await fetch("/api/share-discord", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  return parseJsonOrThrow<{ ok: boolean; attachedImage: boolean }>(res);
+}
+
+export async function stagePinterestPinMedia(
+  imageDataUrl: string
+): Promise<{ mediaPath: string }> {
+  const res = await fetch("/api/pin-media", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ imageDataUrl }),
+  });
+  return parseJsonOrThrow<{ mediaPath: string }>(res);
+}
+
+
