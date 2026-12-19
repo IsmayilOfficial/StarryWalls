@@ -3,6 +3,7 @@ import {
   DailyAutoConfig,
   ExportPreset,
   RecentPromptItem,
+  SavedRecipe,
   StylePresetId,
   WallpaperItem,
 } from "../types/wallpaper";
@@ -18,9 +19,12 @@ const RECENT_PROMPTS_KEY = "starrywalls_recent_prompts";
 const DISCORD_WEBHOOK_KEY = "starrywalls_discord_webhook";
 const AUTO_TAG_KEY = "starrywalls_auto_tag";
 const GALLERY_LAYOUT_KEY = "starrywalls_gallery_layout";
+const SAVED_RECIPES_KEY = "starrywalls_saved_recipes";
+const WORKSPACE_CLOUD_SYNC_KEY = "starrywalls_workspace_cloud_sync";
 const GALLERY_SYNC_VERSION_KEY = "starrywalls_gallery_version";
 const GALLERY_SYNC_CHANNEL = "starrywalls_gallery_sync";
 const MAX_RECENT_PROMPTS = 10;
+export const MAX_SAVED_RECIPES = 50;
 export const TRASH_RETENTION_DAYS = 30;
 const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -688,4 +692,58 @@ export function saveDiscordWebhookUrl(url: string): void {
     // ignore
   }
 }
+
+export function loadSavedRecipes(): SavedRecipe[] {
+  try {
+    const raw = localStorage.getItem(SAVED_RECIPES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SavedRecipe =>
+          Boolean(item) &&
+          typeof item.id === "string" &&
+          typeof item.name === "string" &&
+          item.name.trim().length > 0 &&
+          typeof item.prompt === "string" &&
+          item.prompt.trim().length > 0 &&
+          typeof item.stylePreset === "string" &&
+          typeof item.deviceCategory === "string" &&
+          Boolean(item.postProcess) &&
+          typeof item.postProcess === "object"
+      )
+      .slice(0, MAX_SAVED_RECIPES);
+  } catch {
+    return [];
+  }
+}
+
+export function saveSavedRecipes(recipes: SavedRecipe[]): void {
+  try {
+    localStorage.setItem(
+      SAVED_RECIPES_KEY,
+      JSON.stringify(recipes.slice(0, MAX_SAVED_RECIPES))
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export function loadWorkspaceCloudSyncEnabled(): boolean {
+  try {
+    return localStorage.getItem(WORKSPACE_CLOUD_SYNC_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveWorkspaceCloudSyncEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(WORKSPACE_CLOUD_SYNC_KEY, enabled ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
 

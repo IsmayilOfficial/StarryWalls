@@ -34,6 +34,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { DropdownMenu } from "./DropdownMenu";
 import { DEFAULT_POST_PROCESS } from "../constants/presets";
 import { requestAutoTagWallpaper } from "../services/api";
 import {
@@ -1015,7 +1016,7 @@ export function GalleryView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {/* Interactive filter tabs */}
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 dark:border-blue-300/15 bg-slate-100 dark:bg-[#09122e] p-1">
             {(
@@ -1047,104 +1048,178 @@ export function GalleryView({
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={toggleBulkImportPanel}
-            aria-pressed={bulkImportOpen}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-              bulkImportOpen
-                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
-            }`}
-          >
-            <Upload className="h-3.5 w-3.5" />
-            <span>Bulk Import</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleExportPresetsPanel}
-            aria-pressed={exportPresetsOpen}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-              exportPresetsOpen
-                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
-            }`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>Export Presets</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleSelectMode}
-            aria-pressed={selectMode}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-              selectMode
-                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
-            }`}
-          >
-            {selectMode ? (
-              <>
-                <X className="h-3.5 w-3.5" />
-                <span>Done Selecting</span>
-              </>
-            ) : (
-              <>
-                <CheckSquare className="h-3.5 w-3.5" />
-                <span>Bulk Actions</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onToggleAutoTag(!autoTagEnabled)}
-            aria-pressed={autoTagEnabled}
-            title="Automatically analyze prompt and artwork with Gemini to apply descriptive tags on newly generated wallpapers"
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-              autoTagEnabled
-                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
-            }`}
-          >
-            <Wand2 className="h-3.5 w-3.5" />
-            <span>Auto-Tag: {autoTagEnabled ? "On" : "Off"}</span>
-          </button>
-
-          {untaggedItems.length > 0 && (
+          {selectMode && (
             <button
               type="button"
-              disabled={batchAutoTagProgress !== null}
-              onClick={() => void runAutoTagForItems(untaggedItems)}
-              title="Use Gemini AI to analyze untagged wallpapers and apply descriptive tags"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 dark:bg-amber-400 px-3.5 py-2 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+              onClick={toggleSelectMode}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] px-3 py-2 text-xs font-semibold text-blue-950 dark:text-amber-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
-              <Wand2 className={`h-3.5 w-3.5 ${batchAutoTagProgress ? "animate-pulse" : ""}`} />
-              <span>
-                {batchAutoTagProgress
-                  ? `Auto-Tagging ${batchAutoTagProgress.done}/${batchAutoTagProgress.total}...`
-                  : `Auto-Tag Untagged (${untaggedItems.length})`}
-              </span>
+              <X className="h-3.5 w-3.5" />
+              <span>Done Selecting</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={toggleRecentlyDeletedPanel}
-            aria-pressed={recentlyDeletedOpen}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-              recentlyDeletedOpen
-                ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-blue-300/40"
-            }`}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>
-              Recently Deleted{deletedItems.length > 0 ? ` (${deletedItems.length})` : ""}
+          {batchAutoTagProgress && (
+            <span className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 dark:bg-amber-400 px-3 py-2 text-xs font-semibold text-white dark:text-[#071029] whitespace-nowrap shrink-0">
+              <Wand2 className="h-3.5 w-3.5 animate-pulse" />
+              <span>
+                Tagging {batchAutoTagProgress.done}/{batchAutoTagProgress.total}...
+              </span>
             </span>
-          </button>
+          )}
+
+          <DropdownMenu
+            label="Library"
+            icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+            badgeCount={
+              (bulkImportOpen ? 1 : 0) +
+              (exportPresetsOpen ? 1 : 0) +
+              (recentlyDeletedOpen ? 1 : 0) +
+              (untaggedItems.length > 0 && !batchAutoTagProgress ? 0 : 0)
+            }
+            align="right"
+            menuWidthClass="w-72"
+            ariaLabel="Library tools and settings"
+          >
+            {(close) => (
+              <div className="flex flex-col gap-0.5 py-0.5">
+                <p className="px-2.5 pt-1 pb-1 text-[11px] font-medium text-slate-500 dark:text-blue-200/65">
+                  Organize
+                </p>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    close();
+                    toggleSelectMode();
+                  }}
+                  className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                    selectMode
+                      ? "bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                      : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351]"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <CheckSquare className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                    <span>{selectMode ? "Exit Bulk Actions" : "Bulk Actions"}</span>
+                  </span>
+                  <span className="text-[11px] font-normal text-slate-500 dark:text-blue-200/60">
+                    Rename / Tag
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    close();
+                    toggleBulkImportPanel();
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                    bulkImportOpen
+                      ? "bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                      : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351]"
+                  }`}
+                >
+                  <Upload className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                  <span>Bulk Import Images</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    close();
+                    toggleExportPresetsPanel();
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                    exportPresetsOpen
+                      ? "bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                      : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351]"
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                  <span>Export Presets</span>
+                </button>
+
+                <div className="my-1 border-t border-slate-200/80 dark:border-blue-300/12" />
+                <p className="px-2.5 pt-0.5 pb-1 text-[11px] font-medium text-slate-500 dark:text-blue-200/65">
+                  AI Tagging
+                </p>
+
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={autoTagEnabled}
+                  onClick={() => onToggleAutoTag(!autoTagEnabled)}
+                  className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351] transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Wand2 className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                    <span>Auto-Tag on Generate</span>
+                  </span>
+                  <span
+                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                      autoTagEnabled
+                        ? "border-blue-800 dark:border-amber-400 bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                        : "border-slate-300 dark:border-blue-300/30"
+                    }`}
+                  >
+                    {autoTagEnabled && <Check className="h-3 w-3" />}
+                  </span>
+                </button>
+
+                {untaggedItems.length > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={batchAutoTagProgress !== null}
+                    onClick={() => {
+                      close();
+                      void runAutoTagForItems(untaggedItems);
+                    }}
+                    className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-blue-900 dark:text-amber-300 hover:bg-blue-50 dark:hover:bg-[#172a61] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Wand2 className="h-3.5 w-3.5" />
+                      <span>Auto-Tag Untagged</span>
+                    </span>
+                    <span className="font-mono-spec text-[11px] opacity-80">
+                      {untaggedItems.length}
+                    </span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-slate-200/80 dark:border-blue-300/12" />
+                <p className="px-2.5 pt-0.5 pb-1 text-[11px] font-medium text-slate-500 dark:text-blue-200/65">
+                  Maintenance
+                </p>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    close();
+                    toggleRecentlyDeletedPanel();
+                  }}
+                  className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                    recentlyDeletedOpen
+                      ? "bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                      : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351]"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Trash2 className="h-3.5 w-3.5 text-slate-500 dark:text-blue-200/70" />
+                    <span>Recently Deleted</span>
+                  </span>
+                  <span className="font-mono-spec text-[11px] text-slate-500 dark:text-blue-200/65">
+                    {deletedItems.length}
+                  </span>
+                </button>
+              </div>
+            )}
+          </DropdownMenu>
         </div>
       </div>
 

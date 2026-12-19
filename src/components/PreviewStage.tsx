@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookmarkPlus,
   Brush,
   Check,
   Copy,
@@ -11,16 +12,19 @@ import {
   Layers,
   Maximize2,
   Monitor,
+  MoreHorizontal,
   Move,
   Palette,
   Ratio,
   RefreshCw,
   Share2,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
   Waves,
   Zap,
 } from "lucide-react";
+import { DropdownMenu } from "./DropdownMenu";
 import { ARTISTIC_FILTERS } from "../constants/presets";
 import {
   AspectRatioGuide,
@@ -70,6 +74,7 @@ interface PreviewStageProps {
   onOpenSetup: () => void;
   onOpenLightbox: () => void;
   onOpenShare: () => void;
+  onSaveRecipe?: () => void;
   onNotify?: (message: string) => void;
 }
 
@@ -344,6 +349,7 @@ export function PreviewStage({
   onOpenSetup,
   onOpenLightbox,
   onOpenShare,
+  onSaveRecipe,
   onNotify,
 }: PreviewStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1147,156 +1153,216 @@ export function PreviewStage({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setAnimatedPreview((prev) => !prev)}
-              aria-pressed={animatedPreview}
-              title="Toggle subtle live-wallpaper gradient and swirl motion"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                animatedPreview
-                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                  : "border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e]"
-              }`}
-            >
-              <Waves className="h-3.5 w-3.5" />
-              <span>Animated Preview</span>
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {(() => {
+              const activeOverlayCount =
+                (animatedPreview ? 1 : 0) +
+                (postProcess.showSafeZoneOverlay ? 1 : 0) +
+                (aspectOverlayOpen ? 1 : 0) +
+                (cropOverlay ? 1 : 0) +
+                (impastoEnabled ? 1 : 0) +
+                (postProcess.watermarkEnabled ? 1 : 0);
 
-            <button
-              type="button"
-              onClick={onToggleSafeZone}
-              aria-pressed={postProcess.showSafeZoneOverlay}
-              title={`Toggle ${
-                deviceCategory === "windows"
-                  ? "Windows desktop icon & taskbar"
-                  : deviceCategory === "android"
-                    ? "Android lockscreen clock & dock"
-                    : "Custom title & action"
-              } safe-zone boundary grid lines`}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                postProcess.showSafeZoneOverlay
-                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                  : "border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e]"
-              }`}
-            >
-              <Grid3X3 className="h-3.5 w-3.5" />
-              <span>Safe-Zone Grid</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAspectOverlayOpen((prev) => !prev)}
-              aria-pressed={aspectOverlayOpen}
-              title={`Toggle common ${
-                deviceCategory === "windows"
-                  ? "desktop (16:9, 16:10, 21:9, 3:2)"
-                  : deviceCategory === "android"
-                    ? "phone (9:16, 9:19.5, 9:20, 9:21)"
-                    : "custom"
-              } aspect ratio visual overlays`}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                aspectOverlayOpen
-                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                  : "border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e]"
-              }`}
-            >
-              <Ratio className="h-3.5 w-3.5" />
-              <span>Aspect Guides</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCropOverlay((prev) => !prev)}
-              aria-pressed={cropOverlay}
-              title="Show full uncropped source image and exact trimmed regions for this aspect ratio"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                cropOverlay
-                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                  : "border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e]"
-              }`}
-            >
-              <Crop className="h-3.5 w-3.5" />
-              <span>Crop Overlay</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleImpasto}
-              aria-pressed={impastoEnabled}
-              title="Toggle high-resolution oil brushstroke relief overlay"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                impastoEnabled
-                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                  : "border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e]"
-              }`}
-            >
-              <Brush className="h-3.5 w-3.5" />
-              <span>Impasto Preview</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                onUpdatePostProcess({
-                  ...postProcess,
-                  watermarkEnabled: !postProcess.watermarkEnabled,
-                })
-              }
-              aria-pressed={postProcess.watermarkEnabled}
-              title="Toggle subtle semi-transparent StarryWalls watermark signature"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                postProcess.watermarkEnabled
-                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
-                  : "border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e]"
-              }`}
-            >
-              <Feather className="h-3.5 w-3.5" />
-              <span>Watermark</span>
-            </button>
+              return (
+                <DropdownMenu
+                  label="Overlays"
+                  icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+                  badgeCount={activeOverlayCount}
+                  align="right"
+                  menuWidthClass="w-72"
+                  ariaLabel="Preview overlays and guides"
+                >
+                  {() => (
+                    <div className="flex flex-col gap-0.5 py-0.5">
+                      <p className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-slate-500 dark:text-blue-200/65">
+                        Guides &amp; visual previews
+                      </p>
+                      {(
+                        [
+                          {
+                            id: "animated",
+                            label: "Animated Preview",
+                            desc: "Subtle drifting aurora & swirl motion",
+                            active: animatedPreview,
+                            Icon: Waves,
+                            onClick: () => setAnimatedPreview((prev) => !prev),
+                          },
+                          {
+                            id: "safezone",
+                            label: "Safe-Zone Grid",
+                            desc:
+                              deviceCategory === "windows"
+                                ? "Windows icon & taskbar margins"
+                                : deviceCategory === "android"
+                                  ? "Android clock & dock margins"
+                                  : "Title & action safe margins",
+                            active: postProcess.showSafeZoneOverlay,
+                            Icon: Grid3X3,
+                            onClick: onToggleSafeZone,
+                          },
+                          {
+                            id: "aspect",
+                            label: "Aspect Guides",
+                            desc: "Compare common display aspect ratios",
+                            active: aspectOverlayOpen,
+                            Icon: Ratio,
+                            onClick: () => setAspectOverlayOpen((prev) => !prev),
+                          },
+                          {
+                            id: "crop",
+                            label: "Crop Overlay",
+                            desc: "Pan source framing & see trimmed edges",
+                            active: cropOverlay,
+                            Icon: Crop,
+                            onClick: () => setCropOverlay((prev) => !prev),
+                          },
+                          {
+                            id: "impasto",
+                            label: "Impasto Preview",
+                            desc: "Oil brushstroke relief overlay",
+                            active: impastoEnabled,
+                            Icon: Brush,
+                            onClick: onToggleImpasto,
+                          },
+                          {
+                            id: "watermark",
+                            label: "Watermark",
+                            desc: "Subtle StarryWalls signature mark",
+                            active: postProcess.watermarkEnabled,
+                            Icon: Feather,
+                            onClick: () =>
+                              onUpdatePostProcess({
+                                ...postProcess,
+                                watermarkEnabled: !postProcess.watermarkEnabled,
+                              }),
+                          },
+                        ] as const
+                      ).map(({ id, label, desc, active, Icon, onClick }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={active}
+                          onClick={onClick}
+                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                            active
+                              ? "bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                              : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351]"
+                          }`}
+                        >
+                          <span className="flex items-start gap-2.5 min-w-0">
+                            <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-80" />
+                            <span className="min-w-0">
+                              <span className="block text-xs font-semibold leading-tight">
+                                {label}
+                              </span>
+                              <span className="block text-[11px] text-slate-500 dark:text-blue-200/65 truncate">
+                                {desc}
+                              </span>
+                            </span>
+                          </span>
+                          <span
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                              active
+                                ? "border-blue-800 dark:border-amber-400 bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                                : "border-slate-300 dark:border-blue-300/30"
+                            }`}
+                          >
+                            {active && <Check className="h-3 w-3" />}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </DropdownMenu>
+              );
+            })()}
 
             <button
               type="button"
               onClick={() => onToggleFavorite(wallpaper.id)}
               aria-pressed={wallpaper.favorite}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+              aria-label={wallpaper.favorite ? "Remove from favorites" : "Add to favorites"}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                 wallpaper.favorite
                   ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                  : "border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e]"
+                  : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#17295e]"
               }`}
             >
               <Heart className={`h-3.5 w-3.5 ${wallpaper.favorite ? "fill-current" : ""}`} />
               <span>{wallpaper.favorite ? "Favorited" : "Favorite"}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onCreateVariation}
-              disabled={isGenerating}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            <DropdownMenu
+              label="Actions"
+              icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+              align="right"
+              menuWidthClass="w-56"
+              ariaLabel="More wallpaper actions"
             >
-              <Layers className="h-3.5 w-3.5" />
-              <span>Variation</span>
-            </button>
+              {(close) => (
+                <div className="flex flex-col gap-0.5 py-0.5">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={isGenerating}
+                    onClick={() => {
+                      close();
+                      onCreateVariation();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <Layers className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                    <span>Create Variation</span>
+                  </button>
 
-            <button
-              type="button"
-              onClick={onRegenerate}
-              disabled={isGenerating}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Regenerate</span>
-            </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={isGenerating}
+                    onClick={() => {
+                      close();
+                      onRegenerate();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                    <span>Regenerate</span>
+                  </button>
 
-            <button
-              type="button"
-              onClick={onOpenShare}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#111f48] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17295e] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-            >
-              <Share2 className="h-3.5 w-3.5" />
-              <span>Share to Social</span>
-            </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      onOpenShare();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351] transition-colors cursor-pointer"
+                  >
+                    <Share2 className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                    <span>Share to Social</span>
+                  </button>
+
+                  {onSaveRecipe && (
+                    <>
+                      <div className="my-1 border-t border-slate-200/80 dark:border-blue-300/12" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          close();
+                          onSaveRecipe();
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-blue-900 dark:text-amber-300 hover:bg-blue-50 dark:hover:bg-[#172a61] transition-colors cursor-pointer"
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5" />
+                        <span>Save as Recipe</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </DropdownMenu>
           </div>
         </div>
 
@@ -1472,64 +1538,92 @@ export function PreviewStage({
         <div className="flex flex-col gap-2.5 rounded-xl bg-slate-50 dark:bg-[#09122e] border border-slate-200/80 dark:border-blue-300/12 px-3.5 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-slate-600 dark:text-blue-200/80 mr-1">
-                Download exact {targetWidth}×{targetHeight}:
-              </span>
-              {(["png", "jpeg", "webp"] as ExportFormat[]).map((fmt) => (
-                <button
-                  key={fmt}
-                  type="button"
-                  disabled={exportingFormat !== null || isQuickSetting}
-                  onClick={() => handleDownload(fmt)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 dark:hover:border-amber-400/50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-                >
-                  <Download className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
-                  <span>{exportingFormat === fmt ? "Saving..." : fmt === "jpeg" ? "JPG" : fmt.toUpperCase()}</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isQuickSetting || exportingFormat !== null}
-                onClick={() => void handleQuickSet()}
-                title={
-                  deviceCategory === "windows"
-                    ? "Immediately download exact PNG and Windows PowerShell wallpaper setter script"
-                    : deviceCategory === "android" || isPortrait
-                      ? "Open browser wallpaper share sheet or download exact PNG"
-                      : "Immediately download exact-dimension PNG for your OS display settings"
+              <DropdownMenu
+                label={
+                  exportingFormat
+                    ? `Saving ${exportingFormat === "jpeg" ? "JPG" : exportingFormat.toUpperCase()}...`
+                    : `Download ${targetWidth}×${targetHeight}`
                 }
-                className="adaptive-accent-cta inline-flex items-center gap-1.5 rounded-lg bg-blue-900 dark:bg-amber-400 px-4 py-2 text-xs font-semibold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                icon={<Download className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />}
+                align="left"
+                menuWidthClass="w-56"
+                ariaLabel={`Download exact ${targetWidth} by ${targetHeight}`}
               >
-                {quickSetDone ? (
-                  <Check className="h-3.5 w-3.5" />
-                ) : (
-                  <Zap className="h-3.5 w-3.5" />
+                {(close) => (
+                  <div className="flex flex-col gap-0.5 py-0.5">
+                    {(
+                      [
+                        { id: "png", label: "PNG", desc: "Lossless · crispest detail" },
+                        { id: "jpeg", label: "JPG", desc: "Compact · universal support" },
+                        { id: "webp", label: "WebP", desc: "Small size · modern screens" },
+                      ] as const
+                    ).map(({ id, label, desc }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        role="menuitem"
+                        disabled={exportingFormat !== null || isQuickSetting}
+                        onClick={() => {
+                          close();
+                          void handleDownload(id);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#132351] disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-xs font-semibold">{label}</span>
+                          <span className="block text-[11px] text-slate-500 dark:text-blue-200/65">
+                            {desc}
+                          </span>
+                        </span>
+                        <span className="font-mono-spec text-[10px] text-slate-400 dark:text-blue-200/50 shrink-0">
+                          .{id === "jpeg" ? "jpg" : id}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 )}
-                <span>
-                  {isQuickSetting
-                    ? "Preparing..."
-                    : quickSetDone
-                      ? "Ready"
-                      : "Quick Set"}
-                </span>
-              </button>
+              </DropdownMenu>
 
               <button
                 type="button"
                 onClick={onOpenSetup}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 dark:hover:border-amber-400/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#111f48] px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#17295e] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               >
                 {isPortrait ? (
                   <Smartphone className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
                 ) : (
                   <Monitor className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
                 )}
-                <span>Set as Wallpaper</span>
+                <span>Setup Guide</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              disabled={isQuickSetting || exportingFormat !== null}
+              onClick={() => void handleQuickSet()}
+              title={
+                deviceCategory === "windows"
+                  ? "Immediately download exact PNG and Windows PowerShell wallpaper setter script"
+                  : deviceCategory === "android" || isPortrait
+                    ? "Open browser wallpaper share sheet or download exact PNG"
+                    : "Immediately download exact-dimension PNG for your OS display settings"
+              }
+              className="adaptive-accent-cta inline-flex items-center gap-1.5 rounded-xl bg-blue-900 dark:bg-amber-400 px-4 py-2 text-xs font-semibold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              {quickSetDone ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Zap className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {isQuickSetting
+                  ? "Preparing..."
+                  : quickSetDone
+                    ? "Ready"
+                    : "Quick Set"}
+              </span>
+            </button>
           </div>
 
           {quickSetFeedback && (
@@ -1545,14 +1639,14 @@ export function PreviewStage({
 
         {/* Extracted 5-Color Palette Strip */}
         {palette.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-blue-300/12 bg-slate-50 dark:bg-[#09122e] px-3.5 py-3">
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-blue-300/12 bg-slate-50 dark:bg-[#09122e] px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-amber-100 mr-1">
                 <Palette className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
                 <span>Palette</span>
               </span>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {palette.map((hex) => (
                   <button
                     key={hex}
@@ -1564,7 +1658,7 @@ export function PreviewStage({
                     <span
                       aria-hidden="true"
                       style={{ backgroundColor: hex }}
-                      className="h-3.5 w-3.5 rounded-sm ring-1 ring-black/15 dark:ring-white/20 shrink-0"
+                      className="h-3 w-3 rounded-sm ring-1 ring-black/15 dark:ring-white/20 shrink-0"
                     />
                     <span>{copiedState === hex ? "Copied" : hex}</span>
                   </button>
@@ -1572,38 +1666,57 @@ export function PreviewStage({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => copyTextWithFeedback(palette.join(", "), "hex-all")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copiedState === "hex-all" ? (
+            <DropdownMenu
+              label={
+                copiedState === "hex-all"
+                  ? "Copied Hex"
+                  : copiedState === "css-all"
+                    ? "Copied CSS"
+                    : "Copy"
+              }
+              icon={
+                copiedState === "hex-all" || copiedState === "css-all" ? (
                   <Check className="h-3.5 w-3.5 text-amber-500" />
                 ) : (
                   <Copy className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
-                )}
-                <span>{copiedState === "hex-all" ? "Copied Hex" : "Copy Hex"}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  copyTextWithFeedback(
-                    formatPaletteAsCss(palette, wallpaper.title),
-                    "css-all"
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-blue-300/20 bg-white dark:bg-[#13224f] px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copiedState === "css-all" ? (
-                  <Check className="h-3.5 w-3.5 text-amber-500" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
-                )}
-                <span>{copiedState === "css-all" ? "Copied CSS" : "Copy CSS"}</span>
-              </button>
-            </div>
+                )
+              }
+              align="right"
+              menuWidthClass="w-48"
+              ariaLabel="Copy palette formats"
+            >
+              {(close) => (
+                <div className="flex flex-col gap-0.5 py-0.5">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      void copyTextWithFeedback(palette.join(", "), "hex-all");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351] cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                    <span>Copy Hex List</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      void copyTextWithFeedback(
+                        formatPaletteAsCss(palette, wallpaper.title),
+                        "css-all"
+                      );
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351] cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                    <span>Copy CSS Variables</span>
+                  </button>
+                </div>
+              )}
+            </DropdownMenu>
           </div>
         )}
 

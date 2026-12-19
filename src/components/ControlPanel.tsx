@@ -24,8 +24,10 @@ import {
   DeviceCategory,
   PostProcessSettings,
   RecentPromptItem,
+  SavedRecipe,
   StylePresetId,
 } from "../types/wallpaper";
+import { SavedRecipesSection } from "./SavedRecipesSection";
 import {
   applyPromptSuggestion,
   getPromptSuggestions,
@@ -71,6 +73,22 @@ interface ControlPanelProps {
   recentPrompts: RecentPromptItem[];
   onApplyRecentPrompt: (item: RecentPromptItem) => void;
   onClearRecentPrompts: () => void;
+  savedRecipes: SavedRecipe[];
+  recipesOpen: boolean;
+  onToggleRecipesOpen: () => void;
+  recipeSaveFormOpen: boolean;
+  onOpenRecipeSaveForm: () => void;
+  onCloseRecipeSaveForm: () => void;
+  onSaveRecipe: (name: string) => void;
+  onApplyRecipe: (recipe: SavedRecipe) => void;
+  onOverwriteRecipe: (recipeId: string) => void;
+  onRenameRecipe: (recipeId: string, name: string) => void;
+  onDeleteRecipe: (recipeId: string) => void;
+  cloudUserEmail: string | null;
+  workspaceCloudSyncEnabled: boolean;
+  isSyncingWorkspace: boolean;
+  onToggleWorkspaceCloudSync: (enabled: boolean) => Promise<void>;
+  onManualWorkspaceSync: () => Promise<void>;
   errorMessage: string | null;
   onDismissError: () => void;
 }
@@ -114,11 +132,27 @@ export function ControlPanel({
   recentPrompts,
   onApplyRecentPrompt,
   onClearRecentPrompts,
+  savedRecipes,
+  recipesOpen,
+  onToggleRecipesOpen,
+  recipeSaveFormOpen,
+  onOpenRecipeSaveForm,
+  onCloseRecipeSaveForm,
+  onSaveRecipe,
+  onApplyRecipe,
+  onOverwriteRecipe,
+  onRenameRecipe,
+  onDeleteRecipe,
+  cloudUserEmail,
+  workspaceCloudSyncEnabled,
+  isSyncingWorkspace,
+  onToggleWorkspaceCloudSync,
+  onManualWorkspaceSync,
   errorMessage,
   onDismissError,
 }: ControlPanelProps) {
-  const [postOpen, setPostOpen] = useState(true);
-  const [recentOpen, setRecentOpen] = useState(true);
+  const [postOpen, setPostOpen] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const { suggestions: promptSuggestions, activeMatchHint } = useMemo(
@@ -404,6 +438,36 @@ export function ControlPanel({
           </div>
         )}
       </div>
+
+      {/* Saved Prompt & Finish Recipes */}
+      <SavedRecipesSection
+        recipes={savedRecipes}
+        isOpen={recipesOpen}
+        onToggleOpen={onToggleRecipesOpen}
+        saveFormOpen={recipeSaveFormOpen}
+        onOpenSaveForm={onOpenRecipeSaveForm}
+        onCloseSaveForm={onCloseRecipeSaveForm}
+        currentPrompt={prompt}
+        activeSummary={`${stylePreset} · ${
+          deviceCategory === "custom"
+            ? `${customWidth}×${customHeight}`
+            : DEVICE_TARGETS.find((d) => d.id === selectedDeviceId)?.label ?? deviceCategory
+        }${
+          postProcess.artisticFilter !== "none" ? ` · ${postProcess.artisticFilter}` : ""
+        }${postProcess.blurPx > 0 ? ` · Blur ${postProcess.blurPx}px` : ""}${
+          postProcess.dimPercent > 0 ? ` · Dim ${postProcess.dimPercent}%` : ""
+        }`}
+        onSaveRecipe={onSaveRecipe}
+        onApplyRecipe={onApplyRecipe}
+        onOverwriteRecipe={onOverwriteRecipe}
+        onRenameRecipe={onRenameRecipe}
+        onDeleteRecipe={onDeleteRecipe}
+        cloudUserEmail={cloudUserEmail}
+        cloudSyncEnabled={workspaceCloudSyncEnabled}
+        isSyncingCloud={isSyncingWorkspace}
+        onToggleCloudSync={onToggleWorkspaceCloudSync}
+        onManualSyncCloud={onManualWorkspaceSync}
+      />
 
       {/* 2. Style Presets */}
       <div className="flex flex-col gap-2.5 border-t border-slate-200/70 dark:border-blue-300/10 pt-4">

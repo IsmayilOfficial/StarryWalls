@@ -42,6 +42,15 @@ import {
   triggerBlobDownload,
 } from "./services/imageProcessor";
 import {
+  deleteCloudRecipe,
+  fetchCloudPreferences,
+  fetchCloudRecipes,
+  mergeRecipesByUpdatedAt,
+  saveCloudPreferences,
+  upsertCloudRecipe,
+} from "./services/recipeCloudSync";
+import {
+  MAX_SAVED_RECIPES,
   appendRecentPrompt,
   batchRenameWallpapers,
   batchUpdateWallpaperTags,
@@ -52,9 +61,13 @@ import {
   loadAutoTagPreference,
   loadDailyAutoConfig,
   loadDeletedGalleryItems,
+  loadExportPresets,
   loadGalleryItems,
+  loadGalleryLayoutPreference,
   loadRecentPrompts,
+  loadSavedRecipes,
   loadThemePreference,
+  loadWorkspaceCloudSyncEnabled,
   notifyLocalGalleryChanged,
   permanentlyDeleteWallpaperItem,
   recordDailyRunInConfig,
@@ -63,10 +76,14 @@ import {
   saveAdaptiveUiPreference,
   saveAutoTagPreference,
   saveDailyAutoConfig,
+  saveExportPresets,
+  saveGalleryLayoutPreference,
   saveRecentPrompts,
+  saveSavedRecipes,
   saveThemePreference,
   saveWallpaperItem,
   saveWallpaperItemsBatch,
+  saveWorkspaceCloudSyncEnabled,
   softDeleteWallpaperItem,
   subscribeLocalGallerySync,
 } from "./services/storage";
@@ -85,6 +102,7 @@ import {
   DeviceCategory,
   PostProcessSettings,
   RecentPromptItem,
+  SavedRecipe,
   StudioSnapshot,
   StylePresetId,
   WallpaperItem,
@@ -149,6 +167,15 @@ export default function App() {
   const [recentPrompts, setRecentPrompts] = useState<RecentPromptItem[]>(() =>
     loadRecentPrompts()
   );
+  const [savedRecipes, setSavedRecipes] = useState<SavedRecipe[]>(() =>
+    loadSavedRecipes()
+  );
+  const [recipesOpen, setRecipesOpen] = useState<boolean>(false);
+  const [recipeSaveFormOpen, setRecipeSaveFormOpen] = useState<boolean>(false);
+  const [workspaceCloudSyncEnabled, setWorkspaceCloudSyncEnabled] = useState<boolean>(
+    () => loadWorkspaceCloudSyncEnabled()
+  );
+  const [isSyncingWorkspace, setIsSyncingWorkspace] = useState<boolean>(false);
 
   // Studio Controls backed by Undo / Redo history stack
   const {
@@ -1274,6 +1301,213 @@ export default function App() {
     showSaveNotice("Signed out of Cloud Sync");
   }
 
+  const syncWorkspaceWithCloud = useCallback(
+    async (uid: string, localRecipesSnapshot?: SavedRecipe[]) => {
+      setIsSyncingWorkspace(true);
+      try {
+        const localRecipes = localRecipesSnapshot ?? savedRecipes;
+        const [remoteRecipes, remotePrefs] = await Promise.all([
+          fetchCloudRecipes(uid),
+          fetchCloudPreferences(uid),
+        ]);
+
+        const merged = mergeRecipesByUpdatedAt(localRecipes, remoteRecipes);
+        setSavedRecipes(merged);
+        saveSavedRecipes(merged);
+
+        // Push local-only or newer recipes up to Firestore
+        const remoteMap = new Map(remoteRecipes.map((r) => [r.id, r]));
+        const toPush = merged.filter((item) => {
+          const remoteItem = remoteMap.get(item.id);
+          if (!remoteItem) return true;
+          return (
+            (new Date(item.updatedAt).getTime() || 0) >
+            (new Date(remoteItem.updatedAt).getTime() || 0)
+          );
+        });
+        if (toPush.length > 0) {
+          await Promise.all(toPush.map((recipe) => upsertCloudRecipe(uid, recipe)));
+        }
+
+        const currentLayout = loadGalleryLayoutPreference();
+        const currentExportPresets = loadExportPresets();
+        if (remotePrefs) {
+          setTheme(remotePrefs.theme);
+          setAdaptiveUi(remotePrefs.adaptiveUi);
+          setAutoTagEnabled(remotePrefs.autoTagEnabled);
+          saveAutoTagPreference(remotePrefs.autoTagEnabled);
+          saveGalleryLayoutPreference(remotePrefs.galleryLayout);
+          if (remotePrefs.exportPresets.length > 0) {
+            saveExportPresets(remotePrefs.exportPresets);
+          }
+        } else {
+          await saveCloudPreferences(uid, {
+            theme,
+            adaptiveUi,
+            autoTagEnabled,
+            galleryLayout: currentLayout,
+            exportPresets: currentExportPresets,
+          });
+        }
+      } finally {
+        setIsSyncingWorkspace(false);
+      }
+    },
+    [savedRecipes, theme, adaptiveUi, autoTagEnabled]
+  );
+
+  async function handleToggleWorkspaceCloudSync(enabled: boolean) {
+    if (!enabled) {
+      setWorkspaceCloudSyncEnabled(false);
+      saveWorkspaceCloudSyncEnabled(false);
+      showSaveNotice("Recipes & preferences set to local-only mode");
+      return;
+    }
+
+    const user = await ensureCloudSignedIn();
+    setCloudUser({
+      uid: user.uid,
+      displayName: user.displayName,
+      email: user.email,
+    });
+    setWorkspaceCloudSyncEnabled(true);
+    saveWorkspaceCloudSyncEnabled(true);
+    await syncWorkspaceWithCloud(user.uid);
+    showSaveNotice("Cloud Sync enabled for recipes & preferences");
+  }
+
+  async function handleManualWorkspaceSync() {
+    const user = await ensureCloudSignedIn();
+    setCloudUser({
+      uid: user.uid,
+      displayName: user.displayName,
+      email: user.email,
+    });
+    await syncWorkspaceWithCloud(user.uid);
+    await saveCloudPreferences(user.uid, {
+      theme,
+      adaptiveUi,
+      autoTagEnabled,
+      galleryLayout: loadGalleryLayoutPreference(),
+      exportPresets: loadExportPresets(),
+    });
+    showSaveNotice("Synced recipes & preferences with Cloud");
+  }
+
+  function handleSaveRecipe(name: string) {
+    const cleanName = name.trim().slice(0, 64);
+    if (!cleanName || !prompt.trim()) return;
+    const nowIso = new Date().toISOString();
+    const newRecipe: SavedRecipe = {
+      id: `rcp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      prompt: prompt.trim().slice(0, 800),
+      stylePreset,
+      deviceCategory,
+      selectedDeviceId,
+      customWidth,
+      customHeight,
+      autoEnhance,
+      blendInspiration,
+      highResMode,
+      postProcess: { ...postProcess },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const next = [newRecipe, ...savedRecipes].slice(0, MAX_SAVED_RECIPES);
+    setSavedRecipes(next);
+    saveSavedRecipes(next);
+    showSaveNotice(`Saved recipe "${newRecipe.name}"`);
+
+    if (workspaceCloudSyncEnabled && cloudUser?.uid) {
+      void upsertCloudRecipe(cloudUser.uid, newRecipe).catch(() => {
+        showSaveNotice(`Saved "${newRecipe.name}" locally (cloud sync pending)`);
+      });
+    }
+  }
+
+  function handleApplyRecipe(recipe: SavedRecipe) {
+    applyStudioUpdate(
+      () => ({
+        prompt: recipe.prompt,
+        stylePreset: recipe.stylePreset,
+        deviceCategory: recipe.deviceCategory,
+        selectedDeviceId: recipe.selectedDeviceId,
+        customWidth: recipe.customWidth,
+        customHeight: recipe.customHeight,
+        autoEnhance: recipe.autoEnhance,
+        blendInspiration: recipe.blendInspiration,
+        highResMode: recipe.highResMode,
+        postProcess: { ...recipe.postProcess },
+      }),
+      `Applied recipe "${recipe.name}"`
+    );
+    showSaveNotice(`Applied recipe "${recipe.name}"`);
+  }
+
+  function handleOverwriteRecipe(recipeId: string) {
+    const target = savedRecipes.find((r) => r.id === recipeId);
+    if (!target || !prompt.trim()) return;
+    const updated: SavedRecipe = {
+      ...target,
+      prompt: prompt.trim().slice(0, 800),
+      stylePreset,
+      deviceCategory,
+      selectedDeviceId,
+      customWidth,
+      customHeight,
+      autoEnhance,
+      blendInspiration,
+      highResMode,
+      postProcess: { ...postProcess },
+      updatedAt: new Date().toISOString(),
+    };
+    const next = savedRecipes.map((r) => (r.id === recipeId ? updated : r));
+    setSavedRecipes(next);
+    saveSavedRecipes(next);
+    showSaveNotice(`Updated recipe "${updated.name}"`);
+
+    if (workspaceCloudSyncEnabled && cloudUser?.uid) {
+      void upsertCloudRecipe(cloudUser.uid, updated).catch(() => {
+        // local copy already saved
+      });
+    }
+  }
+
+  function handleRenameRecipe(recipeId: string, name: string) {
+    const cleanName = name.trim().slice(0, 64);
+    if (!cleanName) return;
+    const target = savedRecipes.find((r) => r.id === recipeId);
+    if (!target) return;
+    const updated: SavedRecipe = {
+      ...target,
+      name: cleanName,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = savedRecipes.map((r) => (r.id === recipeId ? updated : r));
+    setSavedRecipes(next);
+    saveSavedRecipes(next);
+    if (workspaceCloudSyncEnabled && cloudUser?.uid) {
+      void upsertCloudRecipe(cloudUser.uid, updated).catch(() => {
+        // local copy already saved
+      });
+    }
+  }
+
+  function handleDeleteRecipe(recipeId: string) {
+    const target = savedRecipes.find((r) => r.id === recipeId);
+    const next = savedRecipes.filter((r) => r.id !== recipeId);
+    setSavedRecipes(next);
+    saveSavedRecipes(next);
+    if (target) showSaveNotice(`Deleted recipe "${target.name}"`);
+    if (workspaceCloudSyncEnabled && cloudUser?.uid) {
+      void deleteCloudRecipe(cloudUser.uid, recipeId).catch(() => {
+        // local deletion already applied
+      });
+    }
+  }
+
   async function handleCloudSync(item: WallpaperItem): Promise<string | null> {
     setSyncingIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
     try {
@@ -1611,6 +1845,22 @@ export default function App() {
                     setRecentPrompts([]);
                     saveRecentPrompts([]);
                   }}
+                  savedRecipes={savedRecipes}
+                  recipesOpen={recipesOpen}
+                  onToggleRecipesOpen={() => setRecipesOpen((prev) => !prev)}
+                  recipeSaveFormOpen={recipeSaveFormOpen}
+                  onOpenRecipeSaveForm={() => setRecipeSaveFormOpen(true)}
+                  onCloseRecipeSaveForm={() => setRecipeSaveFormOpen(false)}
+                  onSaveRecipe={handleSaveRecipe}
+                  onApplyRecipe={handleApplyRecipe}
+                  onOverwriteRecipe={handleOverwriteRecipe}
+                  onRenameRecipe={handleRenameRecipe}
+                  onDeleteRecipe={handleDeleteRecipe}
+                  cloudUserEmail={cloudUser?.email ?? null}
+                  workspaceCloudSyncEnabled={workspaceCloudSyncEnabled}
+                  isSyncingWorkspace={isSyncingWorkspace}
+                  onToggleWorkspaceCloudSync={handleToggleWorkspaceCloudSync}
+                  onManualWorkspaceSync={handleManualWorkspaceSync}
                   errorMessage={errorMessage}
                   onDismissError={() => setErrorMessage(null)}
                 />
@@ -1684,6 +1934,10 @@ export default function App() {
                   onOpenSetup={() => setActiveTab("setup")}
                   onOpenLightbox={() => setLightboxItem(activeWallpaper)}
                   onOpenShare={() => setShareTarget(activeWallpaper)}
+                  onSaveRecipe={() => {
+                    setRecipesOpen(true);
+                    setRecipeSaveFormOpen(true);
+                  }}
                   onNotify={showSaveNotice}
                 />
               </div>

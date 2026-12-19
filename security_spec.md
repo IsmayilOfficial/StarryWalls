@@ -21,3 +21,11 @@
 10. **Owner Hijack on Update**: Update changing `ownerId` or `createdAt` -> `PERMISSION_DENIED`.
 11. **Unauthorized List Scraping**: List `/publicWallpapers` anonymously or without `ownerId == auth.uid` filter -> `PERMISSION_DENIED`.
 12. **Cross-User Delete**: Delete `/publicWallpapers/{shareId}` owned by another user -> `PERMISSION_DENIED`.
+
+## 3. Saved Recipes & Preferences Invariants
+1. Documents in `/users/{userId}/recipes/{recipeId}` and `/users/{userId}/settings/preferences` are strictly private: verified auth required, `request.auth.uid == userId`, and `ownerId == request.auth.uid`.
+2. `isValidSavedRecipe` validates every field type, enum, size bound (`name <= 64`, `prompt <= 800`, `customWidth 256..7680`, `customHeight 256..4320`), and nested `postProcess` ranges strictly on both create and update.
+3. `isValidUserPreferences` bounds `exportPresets` to `<= 20` items and enforces exact allowed keys and enums.
+4. `ownerId` and recipe `createdAt` are immutable; `updatedAt` must equal `request.time`.
+5. Unauthenticated reads, cross-user reads/writes/lists, shadow fields, and non-`preferences` settings doc IDs are rejected with `PERMISSION_DENIED`.
+

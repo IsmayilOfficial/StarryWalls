@@ -146,3 +146,30 @@ export interface RecentPromptItem {
   stylePreset: StylePresetId;
   timestamp: string;
 }
+
+export interface SavedRecipe {
+  id: string;
+  name: string;
+  prompt: string;
+  stylePreset: StylePresetId;
+  deviceCategory: DeviceCategory;
+  selectedDeviceId: string;
+  customWidth: number;
+  customHeight: number;
+  autoEnhance: boolean;
+  blendInspiration: boolean;
+  highResMode: boolean;
+  postProcess: PostProcessSettings;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncablePreferences {
+  theme: "dark" | "light";
+  adaptiveUi: boolean;
+  autoTagEnabled: boolean;
+  galleryLayout: "standard" | "masonry";
+  exportPresets: ExportPreset[];
+  updatedAt: string;
+}
+

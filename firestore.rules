@@ -144,5 +144,219 @@ service cloud.firestore {
         && isValidId(shareId)
         && existing().ownerId == request.auth.uid;
     }
+
+    function isValidPostProcess(pp) {
+      return pp is map
+        && pp.keys().hasAll([
+          'blurPx',
+          'dimPercent',
+          'vignette',
+          'focalX',
+          'focalY',
+          'showSafeZoneOverlay',
+          'artisticFilter',
+          'impastoPreview',
+          'impastoIntensity',
+          'watermarkEnabled',
+          'watermarkPosition',
+          'watermarkOpacity'
+        ])
+        && pp.keys().hasOnly([
+          'blurPx',
+          'dimPercent',
+          'vignette',
+          'focalX',
+          'focalY',
+          'showSafeZoneOverlay',
+          'artisticFilter',
+          'impastoPreview',
+          'impastoIntensity',
+          'watermarkEnabled',
+          'watermarkPosition',
+          'watermarkOpacity'
+        ])
+        && (pp.blurPx is int || pp.blurPx is float) && pp.blurPx >= 0 && pp.blurPx <= 24
+        && (pp.dimPercent is int || pp.dimPercent is float) && pp.dimPercent >= 0 && pp.dimPercent <= 70
+        && pp.vignette is bool
+        && (pp.focalX is int || pp.focalX is float) && pp.focalX >= 0 && pp.focalX <= 1
+        && (pp.focalY is int || pp.focalY is float) && pp.focalY >= 0 && pp.focalY <= 1
+        && pp.showSafeZoneOverlay is bool
+        && pp.artisticFilter is string && pp.artisticFilter in ['none', 'sepia', 'grayscale', 'high-contrast', 'soft-glow']
+        && pp.impastoPreview is bool
+        && (pp.impastoIntensity is int || pp.impastoIntensity is float) && pp.impastoIntensity >= 0 && pp.impastoIntensity <= 100
+        && pp.watermarkEnabled is bool
+        && pp.watermarkPosition is string && pp.watermarkPosition in ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center']
+        && (pp.watermarkOpacity is int || pp.watermarkOpacity is float) && pp.watermarkOpacity >= 10 && pp.watermarkOpacity <= 80;
+    }
+
+    function isValidSavedRecipe(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'prompt',
+          'stylePreset',
+          'deviceCategory',
+          'selectedDeviceId',
+          'customWidth',
+          'customHeight',
+          'autoEnhance',
+          'blendInspiration',
+          'highResMode',
+          'postProcess',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'prompt',
+          'stylePreset',
+          'deviceCategory',
+          'selectedDeviceId',
+          'customWidth',
+          'customHeight',
+          'autoEnhance',
+          'blendInspiration',
+          'highResMode',
+          'postProcess',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 64
+        && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 800
+        && isValidStylePreset(data.stylePreset)
+        && isValidDeviceCategory(data.deviceCategory)
+        && data.selectedDeviceId is string && data.selectedDeviceId.size() >= 1 && data.selectedDeviceId.size() <= 64
+        && (data.customWidth is int || data.customWidth is float) && data.customWidth >= 256 && data.customWidth <= 7680
+        && (data.customHeight is int || data.customHeight is float) && data.customHeight >= 256 && data.customHeight <= 4320
+        && data.autoEnhance is bool
+        && data.blendInspiration is bool
+        && data.highResMode is bool
+        && isValidPostProcess(data.postProcess)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'theme',
+          'adaptiveUi',
+          'autoTagEnabled',
+          'galleryLayout',
+          'exportPresets',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'theme',
+          'adaptiveUi',
+          'autoTagEnabled',
+          'galleryLayout',
+          'exportPresets',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.theme is string && data.theme in ['dark', 'light']
+        && data.adaptiveUi is bool
+        && data.autoTagEnabled is bool
+        && data.galleryLayout is string && data.galleryLayout in ['standard', 'masonry']
+        && data.exportPresets is list && data.exportPresets.size() <= 20
+        && (data.exportPresets.size() == 0 || (data.exportPresets[0] is map && data.exportPresets[0].keys().hasOnly(['id', 'name', 'deviceCategory', 'format', 'quality', 'isActiveForCategory'])))
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/recipes/{recipeId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(recipeId)
+        && request.auth.uid == userId;
+
+      allow list: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(recipeId)
+        && request.auth.uid == userId
+        && isValidSavedRecipe(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(recipeId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid
+        && isValidSavedRecipe(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'prompt',
+          'stylePreset',
+          'deviceCategory',
+          'selectedDeviceId',
+          'customWidth',
+          'customHeight',
+          'autoEnhance',
+          'blendInspiration',
+          'highResMode',
+          'postProcess',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(recipeId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && settingId == 'preferences'
+        && request.auth.uid == userId;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && settingId == 'preferences'
+        && request.auth.uid == userId
+        && isValidUserPreferences(incoming(), userId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && settingId == 'preferences'
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid
+        && isValidUserPreferences(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'theme',
+          'adaptiveUi',
+          'autoTagEnabled',
+          'galleryLayout',
+          'exportPresets',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && settingId == 'preferences'
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+    }
   }
 }
+

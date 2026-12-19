@@ -108,6 +108,153 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SavedRecipe": {
+      "title": "SavedRecipe",
+      "description": "User-saved studio prompt, style, device target, and finishing recipe.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the recipe owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Short human-readable recipe name.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Prompt text for wallpaper generation.",
+          "minLength": 1,
+          "maxLength": 800
+        },
+        "stylePreset": {
+          "type": "string",
+          "description": "Visual style preset applied.",
+          "enum": [
+            "Van Gogh Swirls",
+            "Impressionist",
+            "Cyberpunk",
+            "Minimal Gradient",
+            "Anime Landscape",
+            "Dark OLED",
+            "Abstract 3D",
+            "Photoreal Nature"
+          ]
+        },
+        "deviceCategory": {
+          "type": "string",
+          "description": "Target device category.",
+          "enum": ["windows", "android", "custom"]
+        },
+        "selectedDeviceId": {
+          "type": "string",
+          "description": "Selected device preset identifier.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "customWidth": {
+          "type": "number",
+          "description": "Custom target width (256..7680)."
+        },
+        "customHeight": {
+          "type": "number",
+          "description": "Custom target height (256..4320)."
+        },
+        "autoEnhance": {
+          "type": "boolean",
+          "description": "Whether auto-enhance is enabled."
+        },
+        "blendInspiration": {
+          "type": "boolean",
+          "description": "Whether live daily inspiration blending is enabled."
+        },
+        "highResMode": {
+          "type": "boolean",
+          "description": "Whether high-resolution studio mode is enabled."
+        },
+        "postProcess": {
+          "type": "object",
+          "description": "Finishing and framing post-process configuration."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when recipe was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when recipe was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "prompt",
+        "stylePreset",
+        "deviceCategory",
+        "selectedDeviceId",
+        "customWidth",
+        "customHeight",
+        "autoEnhance",
+        "blendInspiration",
+        "highResMode",
+        "postProcess",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Optional cloud-synced workspace preferences for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the preferences owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "adaptiveUi": {
+          "type": "boolean"
+        },
+        "autoTagEnabled": {
+          "type": "boolean"
+        },
+        "galleryLayout": {
+          "type": "string",
+          "enum": ["standard", "masonry"]
+        },
+        "exportPresets": {
+          "type": "array",
+          "description": "Bounded list (max 20) of custom export presets."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when preferences were last synced."
+        }
+      },
+      "required": [
+        "ownerId",
+        "theme",
+        "adaptiveUi",
+        "autoTagEnabled",
+        "galleryLayout",
+        "exportPresets",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -116,6 +263,18 @@
         "$ref": "#/entities/PublicWallpaper"
       },
       "description": "Publicly readable (by direct shareId lookup) and owner-managed cloud-synced wallpapers."
+    },
+    "/users/{userId}/recipes/{recipeId}": {
+      "schema": {
+        "$ref": "#/entities/SavedRecipe"
+      },
+      "description": "Private owner-scoped saved studio prompt and finishing recipes."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/UserPreferences"
+      },
+      "description": "Private owner-scoped synced UI and export preferences (doc ID: preferences)."
     }
   }
 }
