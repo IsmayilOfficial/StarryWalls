@@ -15,6 +15,8 @@ import {
   Heart,
   ImagePlus,
   Layers,
+  LayoutGrid,
+  LayoutPanelLeft,
   LogOut,
   Monitor,
   Pencil,
@@ -46,10 +48,13 @@ import {
 } from "../services/imageProcessor";
 import {
   DEFAULT_EXPORT_PRESETS,
+  GalleryLayoutMode,
   TRASH_RETENTION_DAYS,
   getRemainingTrashDays,
   loadExportPresets,
+  loadGalleryLayoutPreference,
   saveExportPresets,
+  saveGalleryLayoutPreference,
 } from "../services/storage";
 import {
   DeviceCategory,
@@ -164,6 +169,9 @@ export function GalleryView({
 }: GalleryViewProps) {
   const [filter, setFilter] = useState<GalleryFilter>("all");
   const [sortBy, setSortBy] = useState<GallerySort>("newest");
+  const [layoutMode, setLayoutMode] = useState<GalleryLayoutMode>(() =>
+    loadGalleryLayoutPreference()
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -226,6 +234,10 @@ export function GalleryView({
   useEffect(() => {
     saveExportPresets(exportPresets);
   }, [exportPresets]);
+
+  useEffect(() => {
+    saveGalleryLayoutPreference(layoutMode);
+  }, [layoutMode]);
 
   useEffect(() => {
     if (!exportMenuItemId) return;
@@ -1199,6 +1211,41 @@ export function GalleryView({
                 Favorites first
               </option>
             </select>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Gallery layout"
+            className="inline-flex items-center gap-0.5 rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-100 dark:bg-[#09122e] p-1"
+          >
+            <button
+              type="button"
+              onClick={() => setLayoutMode("standard")}
+              aria-pressed={layoutMode === "standard"}
+              title="Detailed card layout"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                layoutMode === "standard"
+                  ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
+                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>Standard</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayoutMode("masonry")}
+              aria-pressed={layoutMode === "masonry"}
+              title="Compact masonry grid showing more wallpapers at once"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                layoutMode === "masonry"
+                  ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
+                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+              }`}
+            >
+              <LayoutPanelLeft className="h-3.5 w-3.5" />
+              <span>Masonry</span>
+            </button>
           </div>
         </div>
 
@@ -2205,6 +2252,280 @@ export function GalleryView({
               </>
             )}
           </motion.div>
+        ) : layoutMode === "masonry" ? (
+          <div className="mt-6 columns-2 gap-3.5 sm:columns-3 lg:columns-4 xl:columns-5">
+            {filtered.map((item) => {
+              const isSelected = item.id === activeId;
+              const isChecked = selectedIds.includes(item.id);
+              const activeExportPreset = getActivePresetForCategory(item.deviceCategory);
+              const exportFmtLabel =
+                activeExportPreset.format === "jpeg"
+                  ? "JPG"
+                  : activeExportPreset.format.toUpperCase();
+              const rawRatio =
+                item.targetWidth > 0 && item.targetHeight > 0
+                  ? item.targetWidth / item.targetHeight
+                  : 1.6;
+              const clampedRatio = Math.min(1.85, Math.max(0.56, rawRatio));
+
+              return (
+                <motion.article
+                  key={item.id}
+                  initial={{ opacity: 0, scale: 0.98 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.16 }}
+                  className={`group relative mb-3.5 break-inside-avoid flex flex-col rounded-xl border bg-white dark:bg-[#0c1738] transition-colors duration-150 ${
+                    selectMode && isChecked
+                      ? "border-amber-500 dark:border-amber-400 ring-2 ring-amber-400/35 shadow-md"
+                      : isSelected
+                        ? "border-blue-800 dark:border-amber-400 shadow-md"
+                        : "border-slate-200 dark:border-blue-300/15 hover:border-slate-300 dark:hover:border-blue-300/35"
+                  }`}
+                >
+                  <div
+                    style={{ aspectRatio: String(clampedRatio) }}
+                    className="relative w-full overflow-hidden rounded-t-xl bg-gradient-to-br from-[#0e1f4d] to-[#060d24]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectMode ? toggleItemSelected(item) : onSelectInStudio(item)
+                      }
+                      aria-label={
+                        selectMode
+                          ? `${isChecked ? "Deselect" : "Select"} ${item.title}`
+                          : `Open ${item.title} in Studio`
+                      }
+                      className="h-full w-full block cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-400"
+                    >
+                      <img
+                        src={item.imageUrl}
+                        alt={item.title}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/30 to-transparent"
+                      />
+                    </button>
+
+                    {selectMode ? (
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute top-2 left-2 inline-flex h-6 w-6 items-center justify-center rounded-md backdrop-blur-sm transition-colors ${
+                          isChecked
+                            ? "bg-amber-400 text-[#071029]"
+                            : "bg-slate-950/65 text-white/85"
+                        }`}
+                      >
+                        {isChecked ? (
+                          <CheckSquare className="h-3.5 w-3.5" />
+                        ) : (
+                          <Square className="h-3.5 w-3.5" />
+                        )}
+                      </span>
+                    ) : (
+                      <div className="absolute top-2 right-2 z-10 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity duration-150">
+                        <button
+                          type="button"
+                          onClick={() => onToggleFavorite(item.id)}
+                          aria-label={
+                            item.favorite ? "Remove from favorites" : "Add to favorites"
+                          }
+                          title={item.favorite ? "Unfavorite" : "Favorite"}
+                          className={`rounded-md p-1.5 backdrop-blur-sm transition-colors cursor-pointer ${
+                            item.favorite
+                              ? "bg-slate-950/75 text-amber-400"
+                              : "bg-slate-950/70 text-white/90 hover:text-amber-300"
+                          }`}
+                        >
+                          <Heart
+                            className={`h-3.5 w-3.5 ${item.favorite ? "fill-current" : ""}`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={downloadingId === item.id}
+                          onClick={() => void handleQuickDownload(item)}
+                          aria-label={`Quick export ${item.title} (${exportFmtLabel})`}
+                          title={`Quick export ${item.targetWidth}×${item.targetHeight} ${exportFmtLabel}`}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-bold backdrop-blur-sm transition-colors cursor-pointer disabled:opacity-60 ${
+                            exportedId === item.id
+                              ? "bg-emerald-600 text-white"
+                              : "bg-slate-950/75 text-white hover:bg-blue-900 dark:hover:bg-amber-400 dark:hover:text-[#071029]"
+                          }`}
+                        >
+                          {exportedId === item.id ? (
+                            <Check className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <Download className="h-3 w-3 shrink-0" />
+                          )}
+                          <span>
+                            {downloadingId === item.id
+                              ? "..."
+                              : exportedId === item.id
+                                ? "Done"
+                                : exportFmtLabel}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 px-2.5 pb-2 pt-4">
+                      <h3 className="font-display text-sm font-bold leading-tight text-white truncate drop-shadow">
+                        {item.title}
+                      </h3>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-[10px] text-white/80 truncate">
+                        <span className="truncate">{item.stylePreset}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono-spec tabular-nums shrink-0">
+                          {item.targetWidth}×{item.targetHeight}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5 px-2.5 py-2">
+                    <div className="min-w-0 flex items-center gap-1.5 overflow-hidden">
+                      {item.tags && item.tags.length > 0 ? (
+                        item.tags.slice(0, 2).map((tag) => {
+                          const isFilterActive = activeTagFilter === tag;
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() =>
+                                setActiveTagFilter(isFilterActive ? null : tag)
+                              }
+                              title={`Filter gallery by #${tag}`}
+                              className={`text-[10px] font-semibold truncate transition-colors cursor-pointer ${
+                                isFilterActive
+                                  ? "text-amber-600 dark:text-amber-300 underline"
+                                  : "text-blue-800/85 dark:text-amber-300/85 hover:underline"
+                              }`}
+                            >
+                              #{tag}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={autoTaggingIds.includes(item.id)}
+                          onClick={() => void runAutoTagForItems([item])}
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-800 dark:text-amber-300 hover:underline disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                        >
+                          <Wand2
+                            className={`h-3 w-3 shrink-0 ${
+                              autoTaggingIds.includes(item.id) ? "animate-pulse" : ""
+                            }`}
+                          />
+                          <span>
+                            {autoTaggingIds.includes(item.id) ? "Tagging..." : "Auto-Tag"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="relative flex items-center gap-0.5 shrink-0" data-quick-export-menu>
+                      <button
+                        type="button"
+                        disabled={downloadingId === item.id}
+                        onClick={() =>
+                          setExportMenuItemId((curr) =>
+                            curr === item.id ? null : item.id
+                          )
+                        }
+                        aria-expanded={exportMenuItemId === item.id}
+                        aria-label={`Choose download format for ${item.title}`}
+                        title="Choose PNG, JPEG, or WebP export"
+                        className="rounded-md p-1 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-55"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onShare(item)}
+                        aria-label={`Share ${item.title}`}
+                        title="Share to social"
+                        className="rounded-md p-1 text-slate-500 dark:text-blue-200/75 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                      </button>
+
+                      {!item.isCurated && (
+                        <button
+                          type="button"
+                          onClick={() => onDelete(item.id)}
+                          aria-label={`Delete ${item.title}`}
+                          title="Delete"
+                          className="rounded-md p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+
+                      {exportMenuItemId === item.id && (
+                        <div
+                          role="menu"
+                          aria-label={`Quick export formats for ${item.title}`}
+                          className="absolute bottom-full right-0 z-30 mb-1.5 w-56 rounded-xl border border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#0c1738] p-1.5 shadow-xl"
+                        >
+                          <p className="px-2 py-1 text-[10px] font-semibold text-slate-500 dark:text-blue-200/70">
+                            Export {item.targetWidth}×{item.targetHeight}:
+                          </p>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void handleQuickDownload(item, "png", 1)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-[#172a61] cursor-pointer"
+                          >
+                            <span>PNG (Lossless)</span>
+                            {activeExportPreset.format === "png" && (
+                              <span className="text-[10px] text-blue-700 dark:text-amber-300">
+                                Preset
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() =>
+                              void handleQuickDownload(item, "jpeg", jpegQuickQuality)
+                            }
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-[#172a61] cursor-pointer"
+                          >
+                            <span>JPEG ({Math.round(jpegQuickQuality * 100)}%)</span>
+                            {activeExportPreset.format === "jpeg" && (
+                              <span className="text-[10px] text-blue-700 dark:text-amber-300">
+                                Preset
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void handleQuickDownload(item, "webp", 0.9)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-slate-900 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-[#172a61] cursor-pointer"
+                          >
+                            <span>WebP (90%)</span>
+                            {activeExportPreset.format === "webp" && (
+                              <span className="text-[10px] text-blue-700 dark:text-amber-300">
+                                Preset
+                              </span>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </motion.article>
+              );
+            })}
+          </div>
         ) : (
           <motion.div
             layout

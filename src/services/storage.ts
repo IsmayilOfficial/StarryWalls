@@ -17,6 +17,7 @@ const EXPORT_PRESETS_KEY = "starrywalls_export_presets";
 const RECENT_PROMPTS_KEY = "starrywalls_recent_prompts";
 const DISCORD_WEBHOOK_KEY = "starrywalls_discord_webhook";
 const AUTO_TAG_KEY = "starrywalls_auto_tag";
+const GALLERY_LAYOUT_KEY = "starrywalls_gallery_layout";
 const GALLERY_SYNC_VERSION_KEY = "starrywalls_gallery_version";
 const GALLERY_SYNC_CHANNEL = "starrywalls_gallery_sync";
 const MAX_RECENT_PROMPTS = 10;
@@ -414,6 +415,26 @@ export function loadAutoTagPreference(): boolean {
 export function saveAutoTagPreference(enabled: boolean): void {
   try {
     localStorage.setItem(AUTO_TAG_KEY, enabled ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+export type GalleryLayoutMode = "standard" | "masonry";
+
+export function loadGalleryLayoutPreference(): GalleryLayoutMode {
+  try {
+    return localStorage.getItem(GALLERY_LAYOUT_KEY) === "masonry"
+      ? "masonry"
+      : "standard";
+  } catch {
+    return "standard";
+  }
+}
+
+export function saveGalleryLayoutPreference(mode: GalleryLayoutMode): void {
+  try {
+    localStorage.setItem(GALLERY_LAYOUT_KEY, mode);
   } catch {
     // ignore
   }
