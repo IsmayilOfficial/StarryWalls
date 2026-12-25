@@ -339,9 +339,9 @@ export function SavedRecipesSection({
             <p className="text-[10px] text-slate-500 dark:text-blue-200/60">
               {cloudSyncEnabled
                 ? cloudUserEmail
-                  ? `Syncs recipes & preferences to ${cloudUserEmail}`
-                  : "Sign in with Google to sync across devices"
-                : "Saved locally in this browser. Turn on anytime to sync recipes & preferences."}
+                  ? `Auto-syncs recipes & preferences to ${cloudUserEmail}`
+                  : "Auto-sync paused until you sign in with Google"
+                : "Saved locally in this browser. Turn on anytime to auto-sync recipes & preferences when signed in."}
             </p>
             {syncError && (
               <p className="text-[10px] text-rose-600 dark:text-rose-300">{syncError}</p>

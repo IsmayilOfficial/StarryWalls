@@ -23,7 +23,40 @@ const SAVED_RECIPES_KEY = "starrywalls_saved_recipes";
 const WORKSPACE_CLOUD_SYNC_KEY = "starrywalls_workspace_cloud_sync";
 const GALLERY_SYNC_VERSION_KEY = "starrywalls_gallery_version";
 const GALLERY_SYNC_CHANNEL = "starrywalls_gallery_sync";
+const PREFS_SYNC_EVENT = "starrywalls_prefs_sync";
 const MAX_RECENT_PROMPTS = 10;
+
+export type PreferencesSyncSource = "local" | "cloud";
+
+export interface SavePrefOptions {
+  source?: PreferencesSyncSource;
+  notify?: boolean;
+}
+
+function emitPreferencesSync(source: PreferencesSyncSource): void {
+  try {
+    window.dispatchEvent(
+      new CustomEvent<{ source: PreferencesSyncSource }>(PREFS_SYNC_EVENT, {
+        detail: { source },
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribePreferencesSync(
+  onPrefsChange: (source: PreferencesSyncSource) => void
+): () => void {
+  function handleEvent(event: Event) {
+    const detail = (event as CustomEvent<{ source?: PreferencesSyncSource }>).detail;
+    onPrefsChange(detail?.source === "cloud" ? "cloud" : "local");
+  }
+  window.addEventListener(PREFS_SYNC_EVENT, handleEvent);
+  return () => {
+    window.removeEventListener(PREFS_SYNC_EVENT, handleEvent);
+  };
+}
 export const MAX_SAVED_RECIPES = 50;
 export const TRASH_RETENTION_DAYS = 30;
 const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -436,9 +469,15 @@ export function loadGalleryLayoutPreference(): GalleryLayoutMode {
   }
 }
 
-export function saveGalleryLayoutPreference(mode: GalleryLayoutMode): void {
+export function saveGalleryLayoutPreference(
+  mode: GalleryLayoutMode,
+  opts?: SavePrefOptions
+): void {
   try {
     localStorage.setItem(GALLERY_LAYOUT_KEY, mode);
+    if (opts?.notify !== false) {
+      emitPreferencesSync(opts?.source ?? "local");
+    }
   } catch {
     // ignore
   }
@@ -550,9 +589,15 @@ export function loadExportPresets(): ExportPreset[] {
   }
 }
 
-export function saveExportPresets(presets: ExportPreset[]): void {
+export function saveExportPresets(
+  presets: ExportPreset[],
+  opts?: SavePrefOptions
+): void {
   try {
     localStorage.setItem(EXPORT_PRESETS_KEY, JSON.stringify(presets));
+    if (opts?.notify !== false) {
+      emitPreferencesSync(opts?.source ?? "local");
+    }
   } catch {
     // ignore
   }

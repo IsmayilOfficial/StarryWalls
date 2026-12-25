@@ -56,6 +56,7 @@ import {
   loadGalleryLayoutPreference,
   saveExportPresets,
   saveGalleryLayoutPreference,
+  subscribePreferencesSync,
 } from "../services/storage";
 import {
   DeviceCategory,
@@ -232,13 +233,54 @@ export function GalleryView({
   const [trashBusyId, setTrashBusyId] = useState<string | null>(null);
   const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
 
+  const isFirstPresetsEffectRef = useRef(true);
+  const isFirstLayoutEffectRef = useRef(true);
+  const skipCloudPresetsSaveRef = useRef(false);
+  const skipCloudLayoutSaveRef = useRef(false);
+  const exportPresetsRef = useRef(exportPresets);
+  exportPresetsRef.current = exportPresets;
+  const layoutModeRef = useRef(layoutMode);
+  layoutModeRef.current = layoutMode;
+
   useEffect(() => {
+    if (isFirstPresetsEffectRef.current) {
+      isFirstPresetsEffectRef.current = false;
+      return;
+    }
+    if (skipCloudPresetsSaveRef.current) {
+      skipCloudPresetsSaveRef.current = false;
+      return;
+    }
     saveExportPresets(exportPresets);
   }, [exportPresets]);
 
   useEffect(() => {
+    if (isFirstLayoutEffectRef.current) {
+      isFirstLayoutEffectRef.current = false;
+      return;
+    }
+    if (skipCloudLayoutSaveRef.current) {
+      skipCloudLayoutSaveRef.current = false;
+      return;
+    }
     saveGalleryLayoutPreference(layoutMode);
   }, [layoutMode]);
+
+  useEffect(() => {
+    return subscribePreferencesSync((source) => {
+      if (source !== "cloud") return;
+      const nextLayout = loadGalleryLayoutPreference();
+      if (nextLayout !== layoutModeRef.current) {
+        skipCloudLayoutSaveRef.current = true;
+        setLayoutMode(nextLayout);
+      }
+      const nextPresets = loadExportPresets();
+      if (JSON.stringify(nextPresets) !== JSON.stringify(exportPresetsRef.current)) {
+        skipCloudPresetsSaveRef.current = true;
+        setExportPresets(nextPresets);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     if (!exportMenuItemId) return;

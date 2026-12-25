@@ -24,6 +24,12 @@ import {
   Waves,
   Zap,
 } from "lucide-react";
+import {
+  DeviceMockupOverlay,
+  MockupPlatform,
+  MockupScreenMode,
+  MockupShellTone,
+} from "./DeviceMockupOverlay";
 import { DropdownMenu } from "./DropdownMenu";
 import { ARTISTIC_FILTERS } from "../constants/presets";
 import {
@@ -372,6 +378,13 @@ export function PreviewStage({
   const [focusedAspectId, setFocusedAspectId] = useState<string>("all");
   const [hoveredAspectId, setHoveredAspectId] = useState<string | null>(null);
   const [cropOverlay, setCropOverlay] = useState<boolean>(false);
+  const [osMockupOpen, setOsMockupOpen] = useState<boolean>(false);
+  const [mockupPlatformOverride, setMockupPlatformOverride] =
+    useState<MockupPlatform | null>(null);
+  const [mockupScreenMode, setMockupScreenMode] =
+    useState<MockupScreenMode>("primary");
+  const [mockupShellTone, setMockupShellTone] =
+    useState<MockupShellTone>("dark");
   const [isDraggingCrop, setIsDraggingCrop] = useState<boolean>(false);
   const [srcDimensions, setSrcDimensions] = useState<{ width: number; height: number } | null>(null);
   const [palette, setPalette] = useState<string[]>(wallpaper.palette ?? []);
@@ -390,6 +403,16 @@ export function PreviewStage({
   }, [animatedPreview, palette]);
 
   const isPortrait = targetHeight > targetWidth;
+  const resolvedMockupPlatform: MockupPlatform =
+    mockupPlatformOverride ??
+    (deviceCategory === "android" || (deviceCategory === "custom" && isPortrait)
+      ? "android"
+      : "windows");
+
+  useEffect(() => {
+    setMockupPlatformOverride(null);
+  }, [deviceCategory, isPortrait]);
+
   const aspectRatioCss = `${targetWidth} / ${targetHeight}`;
   const targetAspectLabel = useMemo(
     () => formatTargetAspectLabel(targetWidth, targetHeight),
@@ -1043,9 +1066,19 @@ export function PreviewStage({
               />
             )}
 
+            {/* Live Interactive Windows / Android Device Mockup Overlay */}
+            {osMockupOpen && (
+              <DeviceMockupOverlay
+                platform={resolvedMockupPlatform}
+                screenMode={mockupScreenMode}
+                shellTone={mockupShellTone}
+                wallpaperTitle={wallpaper.title}
+              />
+            )}
+
             {/* Loading overlay during active AI generation */}
             {isGenerating && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#071029]/75 backdrop-blur-sm text-center px-6">
+              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#071029]/75 backdrop-blur-sm text-center px-6">
                 <div className="h-10 w-10 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
                 <p className="mt-4 font-display text-lg font-semibold text-amber-100">
                   Painting your sky...
@@ -1061,7 +1094,7 @@ export function PreviewStage({
               type="button"
               onClick={onOpenLightbox}
               aria-label="Inspect wallpaper fullscreen"
-              className="absolute top-3 right-3 rounded-lg bg-slate-950/60 p-2 text-white/90 hover:bg-slate-950/85 transition-colors backdrop-blur-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+              className="absolute top-3 right-3 z-20 rounded-lg bg-slate-950/60 p-2 text-white/90 hover:bg-slate-950/85 transition-colors backdrop-blur-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               <Maximize2 className="h-4 w-4" />
             </button>
@@ -1144,6 +1177,22 @@ export function PreviewStage({
                   </span>
                 </>
               )}
+              {osMockupOpen && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    OS Mockup (
+                    {resolvedMockupPlatform === "windows"
+                      ? mockupScreenMode === "lock"
+                        ? "Windows Lock"
+                        : "Windows Desktop"
+                      : mockupScreenMode === "lock"
+                        ? "Android Lock"
+                        : "Android Home"}
+                    )
+                  </span>
+                </>
+              )}
               {postProcess.watermarkEnabled && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -1153,9 +1202,35 @@ export function PreviewStage({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setOsMockupOpen((prev) => {
+                  const next = !prev;
+                  if (next && cropOverlay) setCropOverlay(false);
+                  return next;
+                });
+              }}
+              aria-pressed={osMockupOpen}
+              title="Preview live Windows desktop icons/taskbar or Android lock/home screen over artwork"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                osMockupOpen
+                  ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                  : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#17295e]"
+              }`}
+            >
+              {resolvedMockupPlatform === "android" ? (
+                <Smartphone className="h-3.5 w-3.5" />
+              ) : (
+                <Monitor className="h-3.5 w-3.5" />
+              )}
+              <span>OS Mockup</span>
+            </button>
+
             {(() => {
               const activeOverlayCount =
+                (osMockupOpen ? 1 : 0) +
                 (animatedPreview ? 1 : 0) +
                 (postProcess.showSafeZoneOverlay ? 1 : 0) +
                 (aspectOverlayOpen ? 1 : 0) +
@@ -1179,6 +1254,19 @@ export function PreviewStage({
                       </p>
                       {(
                         [
+                          {
+                            id: "mockup",
+                            label: "OS Mockup",
+                            desc: "Live Windows desktop or Android lock/home icons",
+                            active: osMockupOpen,
+                            Icon: resolvedMockupPlatform === "android" ? Smartphone : Monitor,
+                            onClick: () =>
+                              setOsMockupOpen((prev) => {
+                                const next = !prev;
+                                if (next && cropOverlay) setCropOverlay(false);
+                                return next;
+                              }),
+                          },
                           {
                             id: "animated",
                             label: "Animated Preview",
@@ -1214,7 +1302,12 @@ export function PreviewStage({
                             desc: "Pan source framing & see trimmed edges",
                             active: cropOverlay,
                             Icon: Crop,
-                            onClick: () => setCropOverlay((prev) => !prev),
+                            onClick: () =>
+                              setCropOverlay((prev) => {
+                                const next = !prev;
+                                if (next && osMockupOpen) setOsMockupOpen(false);
+                                return next;
+                              }),
                           },
                           {
                             id: "impasto",
@@ -1365,6 +1458,99 @@ export function PreviewStage({
             </DropdownMenu>
           </div>
         </div>
+
+        {/* Interactive OS Mockup Controls Bar */}
+        {osMockupOpen && !cropOverlay && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-blue-300/15 bg-slate-50 dark:bg-[#09122e] px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-amber-100 mr-1">
+                {resolvedMockupPlatform === "android" ? (
+                  <Smartphone className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                ) : (
+                  <Monitor className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                )}
+                <span>OS Mockup</span>
+              </span>
+
+              <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] p-0.5">
+                {(
+                  [
+                    { id: "windows", label: "Windows" },
+                    { id: "android", label: "Android" },
+                  ] as const
+                ).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setMockupPlatformOverride(id)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      resolvedMockupPlatform === id
+                        ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                        : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] p-0.5">
+                {(
+                  [
+                    {
+                      id: "primary",
+                      label: resolvedMockupPlatform === "windows" ? "Desktop" : "Home Screen",
+                    },
+                    { id: "lock", label: "Lock Screen" },
+                  ] as const
+                ).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setMockupScreenMode(id)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      mockupScreenMode === id
+                        ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                        : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] p-0.5">
+                {(
+                  [
+                    { id: "dark", label: "Dark Glass" },
+                    { id: "light", label: "Light Glass" },
+                  ] as const
+                ).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setMockupShellTone(id)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      mockupShellTone === id
+                        ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                        : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <span className="text-[11px] text-slate-500 dark:text-blue-200/70">
+              {resolvedMockupPlatform === "windows" && mockupScreenMode === "primary"
+                ? "Click Start icon on taskbar to test menu"
+                : resolvedMockupPlatform === "android" && mockupScreenMode === "lock"
+                  ? "Adjust Blur or Dim sliders to test clock contrast"
+                  : "Judge icon & widget contrast over artwork"}
+            </span>
+          </div>
+        )}
 
         {/* Dynamic Device-Category Aspect Ratio Selector Bar */}
         {aspectOverlayOpen && (

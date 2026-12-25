@@ -86,6 +86,7 @@ import {
   saveWorkspaceCloudSyncEnabled,
   softDeleteWallpaperItem,
   subscribeLocalGallerySync,
+  subscribePreferencesSync,
 } from "./services/storage";
 import {
   AdaptiveThemeTokens,
@@ -176,6 +177,7 @@ export default function App() {
     () => loadWorkspaceCloudSyncEnabled()
   );
   const [isSyncingWorkspace, setIsSyncingWorkspace] = useState<boolean>(false);
+  const [localPrefsVersion, setLocalPrefsVersion] = useState<number>(0);
 
   // Studio Controls backed by Undo / Redo history stack
   const {
@@ -248,6 +250,16 @@ export default function App() {
   const recentlyUnsyncedShareIdsRef = useRef<Set<string>>(new Set());
   const galleryRef = useRef<WallpaperItem[]>(gallery);
   galleryRef.current = gallery;
+  const savedRecipesRef = useRef<SavedRecipe[]>(savedRecipes);
+  savedRecipesRef.current = savedRecipes;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const adaptiveUiRef = useRef(adaptiveUi);
+  adaptiveUiRef.current = adaptiveUi;
+  const autoTagEnabledRef = useRef(autoTagEnabled);
+  autoTagEnabledRef.current = autoTagEnabled;
+  const lastAutoSyncedWorkspaceUidRef = useRef<string | null>(null);
+  const lastSyncedPrefsHashRef = useRef<string | null>(null);
 
   const showSaveNotice = useCallback((msg: string) => {
     setSaveNotice(msg);
@@ -1305,7 +1317,7 @@ export default function App() {
     async (uid: string, localRecipesSnapshot?: SavedRecipe[]) => {
       setIsSyncingWorkspace(true);
       try {
-        const localRecipes = localRecipesSnapshot ?? savedRecipes;
+        const localRecipes = localRecipesSnapshot ?? savedRecipesRef.current;
         const [remoteRecipes, remotePrefs] = await Promise.all([
           fetchCloudRecipes(uid),
           fetchCloudPreferences(uid),
@@ -1332,32 +1344,117 @@ export default function App() {
         const currentLayout = loadGalleryLayoutPreference();
         const currentExportPresets = loadExportPresets();
         if (remotePrefs) {
+          const resolvedPresets =
+            remotePrefs.exportPresets.length > 0
+              ? remotePrefs.exportPresets
+              : currentExportPresets;
+
+          lastSyncedPrefsHashRef.current = JSON.stringify({
+            theme: remotePrefs.theme,
+            adaptiveUi: remotePrefs.adaptiveUi,
+            autoTagEnabled: remotePrefs.autoTagEnabled,
+            galleryLayout: remotePrefs.galleryLayout,
+            exportPresets: resolvedPresets,
+          });
+
           setTheme(remotePrefs.theme);
           setAdaptiveUi(remotePrefs.adaptiveUi);
           setAutoTagEnabled(remotePrefs.autoTagEnabled);
           saveAutoTagPreference(remotePrefs.autoTagEnabled);
-          saveGalleryLayoutPreference(remotePrefs.galleryLayout);
+          saveGalleryLayoutPreference(remotePrefs.galleryLayout, { source: "cloud" });
           if (remotePrefs.exportPresets.length > 0) {
-            saveExportPresets(remotePrefs.exportPresets);
+            saveExportPresets(remotePrefs.exportPresets, { source: "cloud" });
           }
         } else {
-          await saveCloudPreferences(uid, {
-            theme,
-            adaptiveUi,
-            autoTagEnabled,
+          const initialPrefs = {
+            theme: themeRef.current,
+            adaptiveUi: adaptiveUiRef.current,
+            autoTagEnabled: autoTagEnabledRef.current,
             galleryLayout: currentLayout,
             exportPresets: currentExportPresets,
-          });
+          };
+          await saveCloudPreferences(uid, initialPrefs);
+          lastSyncedPrefsHashRef.current = JSON.stringify(initialPrefs);
         }
       } finally {
         setIsSyncingWorkspace(false);
       }
     },
-    [savedRecipes, theme, adaptiveUi, autoTagEnabled]
+    []
   );
+
+  // Auto-sync saved recipes & preferences whenever signed in and opted in
+  useEffect(() => {
+    if (!cloudUser?.uid || !workspaceCloudSyncEnabled) {
+      lastAutoSyncedWorkspaceUidRef.current = null;
+      lastSyncedPrefsHashRef.current = null;
+      return;
+    }
+    if (lastAutoSyncedWorkspaceUidRef.current === cloudUser.uid) {
+      return;
+    }
+    lastAutoSyncedWorkspaceUidRef.current = cloudUser.uid;
+    void syncWorkspaceWithCloud(cloudUser.uid).catch(() => {
+      // Preserve local-first state if offline or transient error
+    });
+  }, [cloudUser?.uid, workspaceCloudSyncEnabled, syncWorkspaceWithCloud]);
+
+  // Watch local preference changes originating from child views (layout & export presets)
+  useEffect(() => {
+    return subscribePreferencesSync((source) => {
+      if (source === "local") {
+        setLocalPrefsVersion((v) => v + 1);
+      }
+    });
+  }, []);
+
+  // Debounced auto-push of preference updates when opted in and signed in
+  useEffect(() => {
+    if (
+      !cloudUser?.uid ||
+      !workspaceCloudSyncEnabled ||
+      lastSyncedPrefsHashRef.current === null
+    ) {
+      return;
+    }
+
+    const payload = {
+      theme,
+      adaptiveUi,
+      autoTagEnabled,
+      galleryLayout: loadGalleryLayoutPreference(),
+      exportPresets: loadExportPresets(),
+    };
+    const nextHash = JSON.stringify(payload);
+    if (nextHash === lastSyncedPrefsHashRef.current) {
+      return;
+    }
+
+    const uid = cloudUser.uid;
+    const timer = window.setTimeout(() => {
+      void saveCloudPreferences(uid, payload)
+        .then(() => {
+          lastSyncedPrefsHashRef.current = nextHash;
+        })
+        .catch(() => {
+          // Local changes remain preserved; will retry on next change or manual sync
+        });
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    cloudUser?.uid,
+    workspaceCloudSyncEnabled,
+    theme,
+    adaptiveUi,
+    autoTagEnabled,
+    localPrefsVersion,
+  ]);
 
   async function handleToggleWorkspaceCloudSync(enabled: boolean) {
     if (!enabled) {
+      lastAutoSyncedWorkspaceUidRef.current = null;
+      lastSyncedPrefsHashRef.current = null;
       setWorkspaceCloudSyncEnabled(false);
       saveWorkspaceCloudSyncEnabled(false);
       showSaveNotice("Recipes & preferences set to local-only mode");
@@ -1365,6 +1462,7 @@ export default function App() {
     }
 
     const user = await ensureCloudSignedIn();
+    lastAutoSyncedWorkspaceUidRef.current = user.uid;
     setCloudUser({
       uid: user.uid,
       displayName: user.displayName,
@@ -1373,24 +1471,27 @@ export default function App() {
     setWorkspaceCloudSyncEnabled(true);
     saveWorkspaceCloudSyncEnabled(true);
     await syncWorkspaceWithCloud(user.uid);
-    showSaveNotice("Cloud Sync enabled for recipes & preferences");
+    showSaveNotice("Auto-sync enabled for recipes & preferences");
   }
 
   async function handleManualWorkspaceSync() {
     const user = await ensureCloudSignedIn();
+    lastAutoSyncedWorkspaceUidRef.current = user.uid;
     setCloudUser({
       uid: user.uid,
       displayName: user.displayName,
       email: user.email,
     });
     await syncWorkspaceWithCloud(user.uid);
-    await saveCloudPreferences(user.uid, {
-      theme,
-      adaptiveUi,
-      autoTagEnabled,
+    const prefsPayload = {
+      theme: themeRef.current,
+      adaptiveUi: adaptiveUiRef.current,
+      autoTagEnabled: autoTagEnabledRef.current,
       galleryLayout: loadGalleryLayoutPreference(),
       exportPresets: loadExportPresets(),
-    });
+    };
+    await saveCloudPreferences(user.uid, prefsPayload);
+    lastSyncedPrefsHashRef.current = JSON.stringify(prefsPayload);
     showSaveNotice("Synced recipes & preferences with Cloud");
   }
 
