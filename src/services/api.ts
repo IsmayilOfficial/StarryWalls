@@ -76,6 +76,10 @@ export async function requestGenerateWallpaper(params: {
   highResolutionMode?: boolean;
   referenceDataUrl?: string;
   variationNote?: string;
+  recomposeForDevice?: boolean;
+  sourceTitle?: string;
+  restyleFromPhoto?: boolean;
+  photoFilename?: string;
 }): Promise<{
   imageDataUrl: string;
   title: string;

@@ -106,26 +106,49 @@ import {
   SavedRecipe,
   StudioSnapshot,
   StylePresetId,
+  UploadedPhotoReference,
   WallpaperItem,
 } from "./types/wallpaper";
 
 async function imageUrlToBase64(url: string): Promise<{ base64: string; mimeType: string } | null> {
-  if (url.startsWith("data:image/")) {
-    const match = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(url);
-    if (match) return { mimeType: match[1], base64: match[2] };
-  }
   try {
-    const res = await fetch(url);
-    const blob = await res.blob();
-    const mimeType = blob.type || "image/jpeg";
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error("Failed reading image"));
-      reader.readAsDataURL(blob);
-    });
-    const base64 = dataUrl.split(",")[1];
-    return base64 ? { base64, mimeType } : null;
+    let dataUrl = url;
+    if (!url.startsWith("data:image/")) {
+      const res = await fetch(url);
+      const blob = await res.blob();
+      dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("Failed reading image"));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    // Re-encode oversized (>3.5 MB) references cleanly so API payload stays compact and fast
+    if (dataUrl.length > 3_500_000) {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Image decode failed"));
+        el.src = dataUrl;
+      });
+      const maxEdge = 1536;
+      const scale = Math.min(1, maxEdge / Math.max(1, img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+      }
+    }
+
+    const match = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(dataUrl);
+    if (match) return { mimeType: match[1], base64: match[2] };
+    return null;
   } catch {
     return null;
   }
@@ -178,6 +201,7 @@ export default function App() {
   );
   const [isSyncingWorkspace, setIsSyncingWorkspace] = useState<boolean>(false);
   const [localPrefsVersion, setLocalPrefsVersion] = useState<number>(0);
+  const [uploadedPhoto, setUploadedPhoto] = useState<UploadedPhotoReference | null>(null);
 
   // Studio Controls backed by Undo / Redo history stack
   const {
@@ -216,6 +240,7 @@ export default function App() {
   const [isSurprising, setIsSurprising] = useState(false);
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generatingStatus, setGeneratingStatus] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
@@ -821,10 +846,27 @@ export default function App() {
       stayOnCurrentTab?: boolean;
       isDailyAuto?: boolean;
       referenceItem?: WallpaperItem;
+      photoReference?: UploadedPhotoReference | null;
       variationNote?: string;
+      recomposeForDevice?: boolean;
+      statusMessage?: string;
     }): Promise<WallpaperItem | null> => {
-      const usedPrompt = (opts?.customPrompt ?? prompt).trim();
-      if (!usedPrompt) return null;
+      const activePhoto =
+        opts?.photoReference !== undefined ? opts.photoReference : uploadedPhoto;
+      const isPhotoRestyle = Boolean(
+        activePhoto && !opts?.referenceItem && !opts?.recomposeForDevice
+      );
+
+      let usedPrompt = (opts?.customPrompt ?? prompt).trim();
+      if (!usedPrompt) {
+        if (isPhotoRestyle && activePhoto) {
+          usedPrompt = `Painterly restyle of ${activePhoto.name} in ${
+            opts?.customStyle ?? stylePreset
+          } style`;
+        } else {
+          return null;
+        }
+      }
 
       const usedStyle = opts?.customStyle ?? stylePreset;
       const usedCategory = opts?.customDeviceCat ?? deviceCategory;
@@ -833,7 +875,13 @@ export default function App() {
       const usedH = opts?.height ?? targetHeight;
       const usedBlendInspiration = opts?.blendInspiration ?? blendInspiration;
 
+      const defaultStatus =
+        isPhotoRestyle && activePhoto
+          ? `Restyling "${activePhoto.name}" into ${usedStyle}...`
+          : null;
+
       setIsGenerating(true);
+      setGeneratingStatus(opts?.statusMessage ?? defaultStatus);
       setErrorMessage(null);
 
       try {
@@ -843,6 +891,8 @@ export default function App() {
           if (encoded) {
             referenceDataUrl = `data:${encoded.mimeType};base64,${encoded.base64}`;
           }
+        } else if (isPhotoRestyle && activePhoto) {
+          referenceDataUrl = activePhoto.dataUrl;
         }
 
         const res = await requestGenerateWallpaper({
@@ -851,21 +901,43 @@ export default function App() {
           deviceCategory: usedCategory,
           targetWidth: usedW,
           targetHeight: usedH,
-          autoEnhance,
+          autoEnhance: opts?.recomposeForDevice || isPhotoRestyle ? false : autoEnhance,
           autoTag: autoTagEnabled,
-          blendInspiration: usedBlendInspiration,
+          blendInspiration: opts?.recomposeForDevice ? false : usedBlendInspiration,
           highResolutionMode: highResMode,
           referenceDataUrl,
           variationNote: opts?.variationNote,
+          recomposeForDevice: opts?.recomposeForDevice,
+          sourceTitle: opts?.referenceItem?.title,
+          restyleFromPhoto: isPhotoRestyle,
+          photoFilename: activePhoto?.name,
         });
 
         if (res.inspiration) setInspiration(res.inspiration);
 
         const extractedPalette = await extractDominantPalette(res.imageDataUrl, 5);
+        const sharedPairGroupId = opts?.referenceItem
+          ? opts.referenceItem.pairGroupId ?? `pair-${opts.referenceItem.id}`
+          : isPhotoRestyle
+            ? `photo-pair-${Date.now()}`
+            : undefined;
+
+        const mergedTags =
+          res.tags && res.tags.length > 0
+            ? res.tags
+            : opts?.recomposeForDevice && opts?.referenceItem?.tags?.length
+              ? opts.referenceItem.tags
+              : isPhotoRestyle
+                ? ["photo-restyle", "painterly"]
+                : undefined;
 
         const newItem: WallpaperItem = {
           id: `wall-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          title: res.title || "Starlit Study",
+          title:
+            res.title ||
+            (isPhotoRestyle && activePhoto
+              ? `${activePhoto.name.replace(/\.[^.]+$/, "")} · ${usedStyle}`
+              : "Starlit Study"),
           prompt: usedPrompt,
           enhancedPrompt: res.enhancedPrompt,
           stylePreset: usedStyle,
@@ -879,19 +951,61 @@ export default function App() {
           modelUsed: res.modelUsed,
           inspirationSeed: res.inspiration?.blendedSeed,
           palette: extractedPalette,
-          ...(res.tags && res.tags.length > 0 ? { tags: res.tags } : {}),
+          ...(mergedTags ? { tags: mergedTags } : {}),
           ...(opts?.isDailyAuto ? { isDailyAuto: true } : {}),
+          ...(sharedPairGroupId ? { pairGroupId: sharedPairGroupId } : {}),
+          ...(opts?.referenceItem ? { pairedFromId: opts.referenceItem.id } : {}),
+          ...(isPhotoRestyle && activePhoto
+            ? {
+                isPhotoRestyle: true,
+                sourcePhotoUrl: activePhoto.thumbnailDataUrl || activePhoto.dataUrl,
+                sourcePhotoName: activePhoto.name,
+              }
+            : {}),
         };
 
-        await saveWallpaperItem(newItem);
+        const sourceNeedsPairPatch =
+          opts?.referenceItem && sharedPairGroupId && !opts.referenceItem.pairGroupId;
+        const patchedSource = sourceNeedsPairPatch
+          ? { ...opts.referenceItem!, pairGroupId: sharedPairGroupId }
+          : null;
+
+        if (patchedSource) {
+          await saveWallpaperItemsBatch([newItem, patchedSource]);
+        } else {
+          await saveWallpaperItem(newItem);
+        }
         notifyLocalGalleryChanged("added");
-        setGallery((prev) => [newItem, ...prev]);
+
+        setGallery((prev) => {
+          const base = patchedSource
+            ? prev.map((w) => (w.id === patchedSource.id ? patchedSource : w))
+            : prev;
+          return [newItem, ...base];
+        });
         setRecentPrompts((prev) => {
           const next = appendRecentPrompt(prev, usedPrompt, usedStyle, newItem.createdAt);
           saveRecentPrompts(next);
           return next;
         });
         setActiveWallpaper(newItem);
+        if (opts?.recomposeForDevice) {
+          applyStudioUpdate(
+            (prev) => ({
+              ...prev,
+              prompt: newItem.prompt,
+              stylePreset: newItem.stylePreset,
+              deviceCategory: newItem.deviceCategory,
+              selectedDeviceId:
+                newItem.deviceCategory === "custom" ? prev.selectedDeviceId : newItem.deviceId,
+              customWidth:
+                newItem.deviceCategory === "custom" ? newItem.targetWidth : prev.customWidth,
+              customHeight:
+                newItem.deviceCategory === "custom" ? newItem.targetHeight : prev.customHeight,
+            }),
+            `Adapted companion "${newItem.title}"`
+          );
+        }
         if (!opts?.stayOnCurrentTab) {
           setActiveTab("studio");
         }
@@ -905,6 +1019,7 @@ export default function App() {
         return null;
       } finally {
         setIsGenerating(false);
+        setGeneratingStatus(null);
       }
     },
     [
@@ -919,6 +1034,45 @@ export default function App() {
       blendInspiration,
       highResMode,
     ]
+  );
+
+  const handleAdaptCompanion = useCallback(
+    async (
+      sourceItem: WallpaperItem,
+      targetDeviceId: string,
+      opts?: { stayOnCurrentTab?: boolean }
+    ): Promise<WallpaperItem | null> => {
+      const targetDevice =
+        DEVICE_TARGETS.find((d) => d.id === targetDeviceId) ?? DEVICE_TARGETS[4];
+      const targetKindLabel =
+        targetDevice.category === "android"
+          ? "Android Phone"
+          : targetDevice.aspectNote === "21:9"
+            ? "Ultrawide"
+            : "Windows Desktop";
+
+      const created = await runGeneration({
+        customPrompt: sourceItem.prompt,
+        customStyle: sourceItem.stylePreset,
+        customDeviceCat: targetDevice.category,
+        customDeviceId: targetDevice.id,
+        width: targetDevice.width,
+        height: targetDevice.height,
+        blendInspiration: false,
+        stayOnCurrentTab: opts?.stayOnCurrentTab,
+        referenceItem: sourceItem,
+        recomposeForDevice: true,
+        statusMessage: `Recomposing for ${targetKindLabel} (${targetDevice.width} × ${targetDevice.height})...`,
+      });
+
+      if (created) {
+        showSaveNotice(
+          `Created matched ${targetKindLabel} companion "${created.title}"`
+        );
+      }
+      return created;
+    },
+    [runGeneration, showSaveNotice]
   );
 
   // Optional Daily Auto-Wallpaper trigger once per local calendar day on app open if enabled
@@ -1795,6 +1949,12 @@ export default function App() {
     );
   }, [dailyConfig.lastRunDate, dailyConfig.lastWallpaperId, gallery]);
 
+  const activeLinkedPairItems = useMemo(() => {
+    if (!activeWallpaper.pairGroupId) return [];
+    const group = gallery.filter((w) => w.pairGroupId === activeWallpaper.pairGroupId);
+    return group.length > 1 ? group : [];
+  }, [gallery, activeWallpaper.pairGroupId]);
+
   return (
     <div
       className={`min-h-screen flex flex-col transition-colors duration-200 ${
@@ -1964,6 +2124,9 @@ export default function App() {
                   onManualWorkspaceSync={handleManualWorkspaceSync}
                   errorMessage={errorMessage}
                   onDismissError={() => setErrorMessage(null)}
+                  uploadedPhoto={uploadedPhoto}
+                  onUploadPhoto={setUploadedPhoto}
+                  onClearUploadedPhoto={() => setUploadedPhoto(null)}
                 />
               </div>
 
@@ -1976,6 +2139,12 @@ export default function App() {
                   targetHeight={targetHeight}
                   postProcess={postProcess}
                   isGenerating={isGenerating}
+                  generatingStatus={generatingStatus}
+                  linkedPairItems={activeLinkedPairItems}
+                  onSelectPairedWallpaper={handleSelectFromGallery}
+                  onAdaptForDevice={(targetDeviceId) =>
+                    handleAdaptCompanion(activeWallpaper, targetDeviceId)
+                  }
                   onUpdateFocalPoint={(focalX, focalY) =>
                     applyStudioUpdate(
                       (prev) => ({
@@ -2084,6 +2253,10 @@ export default function App() {
                 height: item.targetHeight,
               })
             }
+            onAdaptCompanion={(item, targetDeviceId) =>
+              handleAdaptCompanion(item, targetDeviceId, { stayOnCurrentTab: true })
+            }
+            isAdapting={isGenerating}
             onShare={(item) => setShareTarget(item)}
             onDelete={handleDeleteWallpaper}
             deletedItems={deletedGallery}

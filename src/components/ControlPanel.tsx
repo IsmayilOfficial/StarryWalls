@@ -1,11 +1,13 @@
 import { useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
   CloudSun,
   History,
+  ImagePlus,
   Monitor,
   Palette,
   Plus,
@@ -17,6 +19,7 @@ import {
   Trash2,
   Undo2,
   Wand2,
+  X,
 } from "lucide-react";
 import { ARTISTIC_FILTERS, DEVICE_TARGETS, STYLE_PRESETS } from "../constants/presets";
 import {
@@ -26,6 +29,7 @@ import {
   RecentPromptItem,
   SavedRecipe,
   StylePresetId,
+  UploadedPhotoReference,
 } from "../types/wallpaper";
 import { SavedRecipesSection } from "./SavedRecipesSection";
 import {
@@ -33,6 +37,7 @@ import {
   getPromptSuggestions,
   PromptSuggestion,
 } from "../utils/promptSuggestions";
+import { formatByteSize, processUploadedPhotoFile } from "../utils/photoRestyle";
 
 interface ControlPanelProps {
   prompt: string;
@@ -91,6 +96,9 @@ interface ControlPanelProps {
   onManualWorkspaceSync: () => Promise<void>;
   errorMessage: string | null;
   onDismissError: () => void;
+  uploadedPhoto?: UploadedPhotoReference | null;
+  onUploadPhoto?: (photo: UploadedPhotoReference | null) => void;
+  onClearUploadedPhoto?: () => void;
 }
 
 export function ControlPanel({
@@ -150,10 +158,33 @@ export function ControlPanel({
   onManualWorkspaceSync,
   errorMessage,
   onDismissError,
+  uploadedPhoto = null,
+  onUploadPhoto,
+  onClearUploadedPhoto,
 }: ControlPanelProps) {
   const [postOpen, setPostOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
+  const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
+  const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  async function handlePhotoSelected(file: File) {
+    setIsProcessingPhoto(true);
+    setPhotoUploadError(null);
+    try {
+      const processed = await processUploadedPhotoFile(file);
+      onUploadPhoto?.(processed);
+    } catch (err) {
+      setPhotoUploadError(
+        err instanceof Error ? err.message : "Failed to load image file."
+      );
+    } finally {
+      setIsProcessingPhoto(false);
+      if (photoInputRef.current) photoInputRef.current.value = "";
+    }
+  }
 
   const { suggestions: promptSuggestions, activeMatchHint } = useMemo(
     () =>
@@ -224,6 +255,96 @@ export function ControlPanel({
         </div>
       </div>
 
+      {/* Photo Reference & Painterly Restyle Section */}
+      <div className="flex flex-col gap-2 rounded-xl border border-slate-200/80 dark:border-blue-300/15 bg-slate-50/70 dark:bg-[#09122e] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-amber-100">
+            <Camera className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+            <span>Photo Reference &amp; Restyle</span>
+          </span>
+          {uploadedPhoto && (
+            <button
+              type="button"
+              onClick={onClearUploadedPhoto}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-blue-200/70 hover:text-rose-600 dark:hover:text-rose-300 cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+              <span>Remove</span>
+            </button>
+          )}
+        </div>
+
+        {uploadedPhoto ? (
+          <div className="flex items-center gap-3 rounded-lg border border-blue-800/20 dark:border-amber-400/25 bg-white dark:bg-[#0c1738] p-2">
+            <img
+              src={uploadedPhoto.thumbnailDataUrl || uploadedPhoto.dataUrl}
+              alt={uploadedPhoto.name}
+              className="h-12 w-12 rounded-md object-cover ring-1 ring-slate-900/10 dark:ring-white/10 shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold text-slate-900 dark:text-amber-50 truncate">
+                {uploadedPhoto.name}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-blue-200/70">
+                {uploadedPhoto.width}×{uploadedPhoto.height} · {formatByteSize(uploadedPhoto.sizeBytes)}
+              </p>
+              <p className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 mt-0.5">
+                Contours &amp; lighting preserved · Painterly restyle active
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/avif,image/*"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.[0]) {
+                  void handlePhotoSelected(e.target.files[0]);
+                }
+              }}
+            />
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingPhoto(true);
+              }}
+              onDragLeave={() => setIsDraggingPhoto(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingPhoto(false);
+                if (e.dataTransfer.files?.[0]) {
+                  void handlePhotoSelected(e.dataTransfer.files[0]);
+                }
+              }}
+              onClick={() => photoInputRef.current?.click()}
+              className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed py-3 px-3 text-center transition-colors cursor-pointer ${
+                isDraggingPhoto
+                  ? "border-amber-500 bg-amber-50/50 dark:bg-amber-400/10"
+                  : "border-slate-300 dark:border-blue-300/25 hover:border-slate-400 dark:hover:border-blue-300/40 bg-white/60 dark:bg-[#0c1738]/60"
+              }`}
+            >
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-900 dark:text-amber-300">
+                <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {isProcessingPhoto ? "Processing photo..." : "Upload photo to transform"}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-blue-200/70 max-w-[260px]">
+                Drop or browse a landscape or memory to restyle into an artistic wallpaper
+              </p>
+            </div>
+            {photoUploadError && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">
+                {photoUploadError}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* 1. Prompt & Surprise Me */}
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -231,7 +352,7 @@ export function ControlPanel({
             htmlFor="wallpaper-prompt"
             className="text-xs font-semibold tracking-wide text-slate-800 dark:text-amber-100"
           >
-            Describe Your Vision
+            {uploadedPhoto ? "Creative Direction (Optional)" : "Describe Your Vision"}
           </label>
           <button
             type="button"
@@ -251,7 +372,11 @@ export function ControlPanel({
           maxLength={800}
           value={prompt}
           onChange={(e) => onPromptChange(e.target.value)}
-          placeholder="e.g., A stone observatory above swirling cobalt clouds with golden lantern stars..."
+          placeholder={
+            uploadedPhoto
+              ? "Optional creative notes (e.g., golden lantern stars, sunset reflections) to steer the restyle..."
+              : "e.g., A stone observatory above swirling cobalt clouds with golden lantern stars..."
+          }
           className="w-full resize-none rounded-xl border border-slate-200 dark:border-blue-300/20 bg-slate-50 dark:bg-[#081028] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-blue-200/40 focus:border-blue-700 dark:focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 dark:focus:ring-amber-400/25"
         />
 
@@ -894,11 +1019,21 @@ export function ControlPanel({
         <button
           type="button"
           onClick={onGenerate}
-          disabled={isGenerating || !prompt.trim()}
-          title="Generate Wallpaper (Ctrl+Enter)"
+          disabled={isGenerating || (!uploadedPhoto && !prompt.trim())}
+          title={
+            uploadedPhoto
+              ? `Transform ${uploadedPhoto.name} into ${stylePreset} (Ctrl+Enter)`
+              : "Generate Wallpaper (Ctrl+Enter)"
+          }
           className="adaptive-accent-cta w-full rounded-xl bg-blue-900 dark:bg-amber-400 px-5 py-3.5 text-sm font-bold text-white dark:text-[#071029] shadow-md hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-50 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
         >
-          {isGenerating ? "Painting Wallpaper..." : "Generate Wallpaper"}
+          {isGenerating
+            ? uploadedPhoto
+              ? `Restyling into ${stylePreset}...`
+              : "Painting Wallpaper..."
+            : uploadedPhoto
+              ? `Restyle Photo · ${stylePreset}`
+              : "Generate Wallpaper"}
         </button>
         <p className="text-center text-[11px] text-slate-500 dark:text-blue-200/60">
           Ctrl+Enter generate · Ctrl+S save ·{" "}

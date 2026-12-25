@@ -17,6 +17,7 @@ import {
   Layers,
   LayoutGrid,
   LayoutPanelLeft,
+  Link2,
   LogOut,
   Monitor,
   Pencil,
@@ -104,9 +105,14 @@ interface GalleryViewProps {
   onBulkImport: (newItems: WallpaperItem[]) => Promise<void>;
   autoTagEnabled: boolean;
   onToggleAutoTag: (enabled: boolean) => void;
+  onAdaptCompanion?: (
+    item: WallpaperItem,
+    targetDeviceId: string
+  ) => Promise<WallpaperItem | null> | void;
+  isAdapting?: boolean;
 }
 
-type GalleryFilter = "all" | "favorites" | "desktop" | "mobile";
+type GalleryFilter = "all" | "favorites" | "desktop" | "mobile" | "sets";
 type GallerySort = "newest" | "oldest" | "title-asc" | "title-desc" | "favorites";
 type RenameMode = "series" | "affix" | "individual";
 type BulkActionTab = "rename" | "tag";
@@ -168,6 +174,8 @@ export function GalleryView({
   onBulkImport,
   autoTagEnabled,
   onToggleAutoTag,
+  onAdaptCompanion,
+  isAdapting = false,
 }: GalleryViewProps) {
   const [filter, setFilter] = useState<GalleryFilter>("all");
   const [sortBy, setSortBy] = useState<GallerySort>("newest");
@@ -176,6 +184,8 @@ export function GalleryView({
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
+  const [activePairGroupId, setActivePairGroupId] = useState<string | null>(null);
+  const [adaptingPairId, setAdaptingPairId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [exportedId, setExportedId] = useState<string | null>(null);
   const [exportMenuItemId, setExportMenuItemId] = useState<string | null>(null);
@@ -533,6 +543,36 @@ export function GalleryView({
       .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
   }, [items]);
 
+  const pairGroupsMap = useMemo(() => {
+    const groups = new Map<string, WallpaperItem[]>();
+    for (const item of items) {
+      if (!item.pairGroupId) continue;
+      const list = groups.get(item.pairGroupId);
+      if (list) list.push(item);
+      else groups.set(item.pairGroupId, [item]);
+    }
+    for (const [key, groupItems] of groups.entries()) {
+      if (groupItems.length < 2) {
+        groups.delete(key);
+        continue;
+      }
+      groupItems.sort((a, b) => {
+        const aLandscape = a.targetWidth >= a.targetHeight ? 0 : 1;
+        const bLandscape = b.targetWidth >= b.targetHeight ? 0 : 1;
+        if (aLandscape !== bLandscape) return aLandscape - bLandscape;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+    }
+    return groups;
+  }, [items]);
+
+  const linkedSetCount = pairGroupsMap.size;
+
+  const activePairGroupItems = useMemo(() => {
+    if (!activePairGroupId) return [];
+    return pairGroupsMap.get(activePairGroupId) ?? [];
+  }, [pairGroupsMap, activePairGroupId]);
+
   const filtered = useMemo(() => {
     const rawTokens = searchQuery
       .trim()
@@ -543,6 +583,15 @@ export function GalleryView({
       if (filter === "favorites" && !item.favorite) return false;
       if (filter === "desktop" && item.targetWidth < item.targetHeight) return false;
       if (filter === "mobile" && item.targetHeight <= item.targetWidth) return false;
+      if (
+        filter === "sets" &&
+        (pairGroupsMap.get(item.pairGroupId ?? "")?.length ?? 0) < 2
+      ) {
+        return false;
+      }
+      if (activePairGroupId && item.pairGroupId !== activePairGroupId) {
+        return false;
+      }
       if (activeTagFilter && !(item.tags ?? []).includes(activeTagFilter)) {
         return false;
       }
@@ -582,7 +631,15 @@ export function GalleryView({
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
     return sorted;
-  }, [items, filter, activeTagFilter, searchQuery, sortBy]);
+  }, [
+    items,
+    filter,
+    activeTagFilter,
+    activePairGroupId,
+    pairGroupsMap,
+    searchQuery,
+    sortBy,
+  ]);
 
   const selectedItems = useMemo(
     () => items.filter((item) => selectedIds.includes(item.id)),
@@ -995,6 +1052,36 @@ export function GalleryView({
     }
   }
 
+  async function handleGalleryAdaptCompanion(
+    item: WallpaperItem,
+    targetDeviceId: string
+  ) {
+    if (!onAdaptCompanion || isAdapting || adaptingPairId) return;
+    setAdaptingPairId(item.id);
+    setRenameFeedback(null);
+    try {
+      const created = await onAdaptCompanion(item, targetDeviceId);
+      if (created && isMountedRef.current) {
+        if (created.pairGroupId) {
+          setActivePairGroupId(created.pairGroupId);
+        }
+        setRenameFeedback(
+          `AI recomposed "${created.title}" (${created.targetWidth}×${created.targetHeight}) and linked it to your set.`
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setAdaptingPairId(null);
+      }
+    }
+  }
+
+  async function handleDownloadSet(groupItems: WallpaperItem[]) {
+    for (const entry of groupItems) {
+      await handleQuickDownload(entry);
+    }
+  }
+
   return (
     <section className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 dark:border-blue-300/15 pb-5">
@@ -1070,6 +1157,7 @@ export function GalleryView({
                 },
                 { id: "desktop", label: "Desktop" },
                 { id: "mobile", label: "Mobile" },
+                { id: "sets", label: `Sets (${linkedSetCount})` },
               ] as const
             ).map((tab) => {
               const active = filter === tab.id;
@@ -1077,7 +1165,10 @@ export function GalleryView({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setFilter(tab.id)}
+                  onClick={() => {
+                    setFilter(tab.id);
+                    if (tab.id === "all") setActivePairGroupId(null);
+                  }}
                   className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? "bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-300 shadow-sm"
@@ -1403,6 +1494,89 @@ export function GalleryView({
           </div>
         )}
       </div>
+
+      {activePairGroupItems.length > 0 && (() => {
+        const hasDesktop = activePairGroupItems.some(
+          (entry) => entry.targetWidth >= entry.targetHeight
+        );
+        const hasPhone = activePairGroupItems.some(
+          (entry) => entry.targetHeight > entry.targetWidth
+        );
+        const seedItem = activePairGroupItems[0];
+        return (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-800/25 dark:border-amber-400/35 bg-blue-50/75 dark:bg-[#0e1b42] px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <Link2 className="h-4 w-4 text-blue-800 dark:text-amber-400 shrink-0" />
+              <span className="font-display text-sm font-bold text-slate-900 dark:text-amber-100">
+                Linked Set · {activePairGroupItems.length} Wallpapers
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-blue-300/30">
+                ·
+              </span>
+              <span className="text-slate-600 dark:text-blue-200/80">
+                {hasDesktop && hasPhone
+                  ? "Matched desktop & phone set"
+                  : hasDesktop
+                    ? "Desktop sizes & variations"
+                    : "Phone sizes & variations"}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onAdaptCompanion && !hasPhone && seedItem && (
+                <button
+                  type="button"
+                  disabled={isAdapting || Boolean(adaptingPairId)}
+                  onClick={() => void handleGalleryAdaptCompanion(seedItem, "android-fhd")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 dark:bg-amber-400 px-3 py-1.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-55 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Smartphone className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {adaptingPairId === seedItem.id || isAdapting
+                      ? "Recomposing..."
+                      : "AI Adapt Phone (1080×2400)"}
+                  </span>
+                </button>
+              )}
+
+              {onAdaptCompanion && !hasDesktop && seedItem && (
+                <button
+                  type="button"
+                  disabled={isAdapting || Boolean(adaptingPairId)}
+                  onClick={() => void handleGalleryAdaptCompanion(seedItem, "win-qhd")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 dark:bg-amber-400 px-3 py-1.5 text-xs font-bold text-white dark:text-[#071029] hover:bg-blue-800 dark:hover:bg-amber-300 disabled:opacity-55 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Monitor className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {adaptingPairId === seedItem.id || isAdapting
+                      ? "Recomposing..."
+                      : "AI Adapt Desktop (2560×1440)"}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={downloadingId !== null}
+                onClick={() => void handleDownloadSet(activePairGroupItems)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-blue-300/25 bg-white dark:bg-[#13224f] px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-amber-200 hover:border-amber-400/60 disabled:opacity-55 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span>Download All ({activePairGroupItems.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActivePairGroupId(null)}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-blue-300/20 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-blue-200/80 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5 shrink-0" />
+                <span>Show All</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {renameFeedback && (
         <div
@@ -2335,7 +2509,7 @@ export function GalleryView({
             transition={{ duration: 0.2 }}
             className="mt-10 rounded-2xl border border-slate-200 dark:border-blue-300/15 bg-white/70 dark:bg-[#0c1738]/70 p-12 text-center"
           >
-            {searchQuery.trim() || activeTagFilter || filter !== "all" ? (
+            {searchQuery.trim() || activeTagFilter || activePairGroupId || filter !== "all" ? (
               <>
                 <p className="font-display text-lg font-semibold text-slate-800 dark:text-amber-100">
                   No matching wallpapers found
@@ -2343,13 +2517,14 @@ export function GalleryView({
                 <p className="mt-1 text-sm text-slate-500 dark:text-blue-200/70">
                   {searchQuery.trim()
                     ? `No titles or tags match "${searchQuery.trim()}".`
-                    : "Try switching filters or clearing the selected tag."}
+                    : "Try switching filters or clearing the selected tag or set."}
                 </p>
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery("");
                     setActiveTagFilter(null);
+                    setActivePairGroupId(null);
                     setFilter("all");
                   }}
                   className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-blue-300/25 bg-white dark:bg-[#13224f] px-4 py-2 text-xs font-semibold text-slate-800 dark:text-amber-200 hover:border-amber-400/60 transition-colors cursor-pointer"
@@ -2374,6 +2549,11 @@ export function GalleryView({
             {filtered.map((item) => {
               const isSelected = item.id === activeId;
               const isChecked = selectedIds.includes(item.id);
+              const pairSiblings = item.pairGroupId
+                ? (pairGroupsMap.get(item.pairGroupId) ?? [])
+                : [];
+              const hasPair = pairSiblings.length >= 2;
+              const isLandscape = item.targetWidth >= item.targetHeight;
               const activeExportPreset = getActivePresetForCategory(item.deviceCategory);
               const exportFmtLabel =
                 activeExportPreset.format === "jpeg"
@@ -2506,6 +2686,27 @@ export function GalleryView({
 
                   <div className="flex items-center justify-between gap-1.5 px-2.5 py-2">
                     <div className="min-w-0 flex items-center gap-1.5 overflow-hidden">
+                      {hasPair && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActivePairGroupId(
+                              activePairGroupId === item.pairGroupId
+                                ? null
+                                : (item.pairGroupId ?? null)
+                            )
+                          }
+                          title="Filter Gallery to this linked wallpaper set"
+                          className={`inline-flex items-center gap-0.5 text-[10px] font-bold shrink-0 cursor-pointer hover:underline ${
+                            activePairGroupId === item.pairGroupId
+                              ? "text-amber-600 dark:text-amber-300"
+                              : "text-blue-900 dark:text-amber-300"
+                          }`}
+                        >
+                          <Link2 className="h-3 w-3 shrink-0" />
+                          <span>{pairSiblings.length}</span>
+                        </button>
+                      )}
                       {item.tags && item.tags.length > 0 ? (
                         item.tags.slice(0, 2).map((tag) => {
                           const isFilterActive = activeTagFilter === tag;
@@ -2547,6 +2748,44 @@ export function GalleryView({
                     </div>
 
                     <div className="relative flex items-center gap-0.5 shrink-0" data-quick-export-menu>
+                      {onAdaptCompanion && (
+                        <button
+                          type="button"
+                          disabled={isAdapting || Boolean(adaptingPairId)}
+                          onClick={() =>
+                            void handleGalleryAdaptCompanion(
+                              item,
+                              isLandscape ? "android-fhd" : "win-qhd"
+                            )
+                          }
+                          aria-label={
+                            isLandscape
+                              ? `AI adapt ${item.title} for Phone`
+                              : `AI adapt ${item.title} for Desktop`
+                          }
+                          title={
+                            isLandscape
+                              ? "AI Recompose matched Phone (1080×2400)"
+                              : "AI Recompose matched Desktop (2560×1440)"
+                          }
+                          className="rounded-md p-1 text-slate-500 dark:text-blue-200/75 hover:text-blue-900 dark:hover:text-amber-300 cursor-pointer disabled:opacity-50"
+                        >
+                          {isLandscape ? (
+                            <Smartphone
+                              className={`h-3.5 w-3.5 ${
+                                adaptingPairId === item.id ? "animate-pulse text-amber-400" : ""
+                              }`}
+                            />
+                          ) : (
+                            <Monitor
+                              className={`h-3.5 w-3.5 ${
+                                adaptingPairId === item.id ? "animate-pulse text-amber-400" : ""
+                              }`}
+                            />
+                          )}
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         disabled={downloadingId === item.id}
@@ -2652,6 +2891,14 @@ export function GalleryView({
               {filtered.map((item) => {
                 const isSelected = item.id === activeId;
                 const isChecked = selectedIds.includes(item.id);
+                const pairSiblings = item.pairGroupId
+                  ? (pairGroupsMap.get(item.pairGroupId) ?? [])
+                  : [];
+                const hasPair = pairSiblings.length >= 2;
+                const isLandscape = item.targetWidth >= item.targetHeight;
+                const hasOppositeSibling = pairSiblings.some((s) =>
+                  isLandscape ? s.targetHeight > s.targetWidth : s.targetWidth >= s.targetHeight
+                );
                 const activeExportPreset = getActivePresetForCategory(item.deviceCategory);
                 const exportFmtLabel =
                   activeExportPreset.format === "jpeg"
@@ -2767,6 +3014,25 @@ export function GalleryView({
                               </span>
                             </>
                           )}
+                          {hasPair && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActivePairGroupId(
+                                    activePairGroupId === item.pairGroupId
+                                      ? null
+                                      : (item.pairGroupId ?? null)
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 font-semibold text-blue-800 dark:text-amber-300 hover:underline cursor-pointer"
+                              >
+                                <Link2 className="h-3 w-3 shrink-0" />
+                                <span>Set ({pairSiblings.length})</span>
+                              </button>
+                            </>
+                          )}
                         </p>
                         {item.tags && item.tags.length > 0 ? (
                           <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -2811,6 +3077,116 @@ export function GalleryView({
                               </span>
                             </button>
                           </div>
+                        )}
+
+                        {hasPair ? (
+                          <div className="mt-2.5 rounded-xl border border-slate-200/85 dark:border-blue-300/15 bg-slate-50/80 dark:bg-[#081028] p-2">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-amber-200">
+                                <Link2 className="h-3 w-3 text-blue-700 dark:text-amber-400" />
+                                <span>Linked Set ({pairSiblings.length})</span>
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {onAdaptCompanion && !hasOppositeSibling && (
+                                  <button
+                                    type="button"
+                                    disabled={isAdapting || Boolean(adaptingPairId)}
+                                    onClick={() =>
+                                      void handleGalleryAdaptCompanion(
+                                        item,
+                                        isLandscape ? "android-fhd" : "win-qhd"
+                                      )
+                                    }
+                                    className="font-semibold text-blue-800 dark:text-amber-300 hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                  >
+                                    {adaptingPairId === item.id
+                                      ? "Adapting..."
+                                      : isLandscape
+                                        ? "+ Phone"
+                                        : "+ Desktop"}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setActivePairGroupId(
+                                      activePairGroupId === item.pairGroupId
+                                        ? null
+                                        : (item.pairGroupId ?? null)
+                                    )
+                                  }
+                                  className="font-semibold text-slate-600 dark:text-blue-200/80 hover:underline cursor-pointer whitespace-nowrap"
+                                >
+                                  {activePairGroupId === item.pairGroupId
+                                    ? "Show All"
+                                    : "View Set"}
+                                </button>
+                              </div>
+                            </div>
+                            <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                              {pairSiblings.map((sibling) => {
+                                const isCurrent = sibling.id === item.id;
+                                const sibPortrait =
+                                  sibling.targetHeight > sibling.targetWidth;
+                                return (
+                                  <button
+                                    key={sibling.id}
+                                    type="button"
+                                    onClick={() => onSelectInStudio(sibling)}
+                                    title={`Open ${sibling.title} (${sibling.targetWidth}×${sibling.targetHeight}) in Studio`}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-1.5 py-1 text-left transition-colors shrink-0 cursor-pointer ${
+                                      isCurrent
+                                        ? "border-blue-800 dark:border-amber-400 bg-blue-50/70 dark:bg-[#172a61]"
+                                        : "border-slate-200 dark:border-blue-300/15 bg-white dark:bg-[#0c1738] hover:border-amber-400/60"
+                                    }`}
+                                  >
+                                    <img
+                                      src={sibling.imageUrl}
+                                      alt={sibling.title}
+                                      loading="lazy"
+                                      referrerPolicy="no-referrer"
+                                      className={`rounded-sm object-cover shrink-0 ${
+                                        sibPortrait ? "h-5 w-3.5" : "h-4 w-6"
+                                      }`}
+                                    />
+                                    <span className="font-mono-spec text-[10px] font-medium text-slate-700 dark:text-blue-100/90 whitespace-nowrap">
+                                      {sibPortrait ? "Phone" : "Desktop"} ·{" "}
+                                      {sibling.targetWidth}×{sibling.targetHeight}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          onAdaptCompanion && (
+                            <div className="mt-2">
+                              <button
+                                type="button"
+                                disabled={isAdapting || Boolean(adaptingPairId)}
+                                onClick={() =>
+                                  void handleGalleryAdaptCompanion(
+                                    item,
+                                    isLandscape ? "android-fhd" : "win-qhd"
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 dark:text-amber-300 hover:underline disabled:opacity-50 cursor-pointer"
+                              >
+                                {isLandscape ? (
+                                  <Smartphone className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <Monitor className="h-3 w-3 shrink-0" />
+                                )}
+                                <span>
+                                  {adaptingPairId === item.id
+                                    ? "AI recomposing matched companion..."
+                                    : isLandscape
+                                      ? "AI Adapt matched Phone (1080×2400)"
+                                      : "AI Adapt matched Desktop (2560×1440)"}
+                                </span>
+                              </button>
+                            </div>
+                          )
                         )}
                       </div>
 

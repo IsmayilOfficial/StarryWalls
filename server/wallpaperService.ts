@@ -31,7 +31,11 @@ export interface GenerateWallpaperRequest {
   referenceImageBase64?: string;
   referenceMimeType?: string;
   variationNote?: string;
+  recomposeForDevice?: boolean;
+  sourceTitle?: string;
   autoTag?: boolean;
+  restyleFromPhoto?: boolean;
+  photoFilename?: string;
 }
 
 export interface GenerateWallpaperResult {
@@ -474,7 +478,66 @@ export async function generateWallpaper(
   let title = "Nocturne Study";
   let finalPrompt = req.prompt;
 
-  if (req.autoEnhance) {
+  const isRecompose = Boolean(
+    req.recomposeForDevice && req.referenceImageBase64 && req.referenceMimeType
+  );
+  const isPhotoRestyle = Boolean(
+    req.restyleFromPhoto && req.referenceImageBase64 && req.referenceMimeType
+  );
+  const isTargetPortrait = req.targetHeight > req.targetWidth || req.deviceCategory === "android";
+  const isTargetUltrawide = req.targetWidth / Math.max(1, req.targetHeight) > 2.0;
+
+  if (isPhotoRestyle) {
+    const styleDesc = STYLE_DIRECTIONS[req.stylePreset];
+    const rawBaseName = (req.photoFilename || req.sourceTitle || "Photo")
+      .replace(/\.[a-zA-Z0-9]+$/, "")
+      .replace(/[-_]+/g, " ")
+      .trim();
+    const cleanedBaseName =
+      rawBaseName.length > 2
+        ? rawBaseName.charAt(0).toUpperCase() + rawBaseName.slice(1)
+        : "Photographic Scene";
+    title = `${cleanedBaseName} · ${req.stylePreset}`.slice(0, 72);
+
+    const safeZoneGuidance = isTargetPortrait
+      ? "Vertical portrait phone wallpaper framing: place the key focal subject in the middle 55% safe zone. Seamlessly blend and elevate the sky or upper atmosphere into calm dark negative space in the top 22% for lockscreen clock legibility, and keep the lower foreground clean for navigation icons."
+      : "Widescreen desktop wallpaper framing: maintain balanced rule-of-thirds composition, ensuring comfortable visual breathing room on the left for desktop icons.";
+
+    const userNotes =
+      req.prompt &&
+      !/^(photo restyle|restyle photo|transform photo|painterly restyle|untitled)/i.test(
+        req.prompt.trim()
+      )
+        ? `Creative user nuances: "${req.prompt}". `
+        : "";
+
+    finalPrompt = `Transform this reference photograph into a masterpiece painterly wallpaper rendered strictly in the "${req.stylePreset}" style (${styleDesc}). Faithfully preserve the recognizable subject matter, architectural and landscape contours, horizons, silhouettes, and natural lighting balance from the reference photo. Express every surface, texture, water reflection, and starry sky with tactile artistic brushwork. ${safeZoneGuidance} ${userNotes}End with: no text, no watermark`;
+  } else if (isRecompose) {
+    const styleDesc = STYLE_DIRECTIONS[req.stylePreset];
+    const targetTag =
+      req.deviceCategory === "android"
+        ? "Phone"
+        : isTargetUltrawide
+          ? "Ultrawide"
+          : req.deviceCategory === "windows"
+            ? "Desktop"
+            : isTargetPortrait
+              ? "Portrait"
+              : "Landscape";
+    const cleanedSource = (req.sourceTitle ?? "Starlit Study")
+      .replace(/\s*[·\-–]\s*(Phone|Mobile|Desktop|Ultrawide|Portrait|Landscape)\s*$/i, "")
+      .replace(/\s*\((Phone|Mobile|Desktop|Ultrawide|Portrait|Landscape)\)\s*$/i, "")
+      .trim() || "Starlit Study";
+    title = `${cleanedSource} · ${targetTag}`.slice(0, 72);
+
+    const recomposeDirective = isTargetPortrait
+      ? "Recompose and naturally outpaint this exact artwork from the reference image into a vertical portrait phone wallpaper. Preserve the exact focal subject, brushwork or medium, lighting, and color palette of the reference artwork without stretching or awkwardly cropping it. Seamlessly extend the sky, cosmos, or upper atmosphere upward into calm uncluttered negative space in the top 22% for lockscreen clock legibility, and extend the lower foreground or reflections naturally downward into the bottom 16% for app icons."
+      : `Recompose and naturally outpaint this exact artwork from the reference image into a ${
+          isTargetUltrawide ? "panoramic 21:9 ultrawide" : "widescreen 16:9 desktop"
+        } wallpaper. Preserve the exact focal subject, brushwork or medium, lighting, and color palette of the reference artwork without stretching or cutting off important details. Seamlessly expand the horizon, sky currents, and surrounding scenery outward across the width, keeping calm uncluttered visual breathing room along the left edge for desktop icons.`;
+
+    finalPrompt = `${recomposeDirective} Original scene: ${req.prompt}. Style direction: ${styleDesc}, no text, no watermark`;
+  } else if (req.autoEnhance) {
     try {
       const enhanced = await enhanceWallpaperPrompt({
         prompt: req.prompt,
@@ -533,7 +596,9 @@ export async function generateWallpaper(
       },
     });
     parts.push({
-      text: `${req.variationNote || "Create an artistic new variation inspired by this wallpaper, shifting brushstroke rhythm, sky luminescence, and composition while preserving the core mood."} ${finalPrompt}`,
+      text: isRecompose || isPhotoRestyle
+        ? finalPrompt
+        : `${req.variationNote || "Create an artistic new variation inspired by this wallpaper, shifting brushstroke rhythm, sky luminescence, and composition while preserving the core mood."} ${finalPrompt}`,
     });
   } else {
     parts.push({ text: finalPrompt });
@@ -575,6 +640,13 @@ export async function generateWallpaper(
           }
         } catch {
           // Non-fatal: GalleryView can still auto-tag on demand if tagging fails transiently
+        }
+      }
+
+      if (isPhotoRestyle) {
+        const baseTags = tags ?? [];
+        if (!baseTags.includes("photo-restyle")) {
+          tags = ["photo-restyle", ...baseTags].slice(0, 6);
         }
       }
 

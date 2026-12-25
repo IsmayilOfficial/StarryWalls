@@ -99,6 +99,20 @@ export interface WallpaperItem {
   cloudOwnerId?: string;
   deletedAt?: string;
   isDailyAuto?: boolean;
+  pairGroupId?: string;
+  pairedFromId?: string;
+  isPhotoRestyle?: boolean;
+  sourcePhotoUrl?: string;
+  sourcePhotoName?: string;
+}
+
+export interface UploadedPhotoReference {
+  dataUrl: string;
+  thumbnailDataUrl?: string;
+  name: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
 }
 
 export interface DailyAutoConfig {

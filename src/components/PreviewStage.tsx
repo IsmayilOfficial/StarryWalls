@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
   BookmarkPlus,
   Brush,
+  Camera,
   Check,
   Copy,
   Crop,
@@ -10,6 +12,7 @@ import {
   Grid3X3,
   Heart,
   Layers,
+  Link2,
   Maximize2,
   Monitor,
   MoreHorizontal,
@@ -59,6 +62,7 @@ import {
   DeviceCategory,
   ExportFormat,
   PostProcessSettings,
+  UploadedPhotoReference,
   WallpaperItem,
   WatermarkPosition,
 } from "../types/wallpaper";
@@ -70,6 +74,10 @@ interface PreviewStageProps {
   targetHeight: number;
   postProcess: PostProcessSettings;
   isGenerating: boolean;
+  generatingStatus?: string | null;
+  linkedPairItems?: WallpaperItem[];
+  onSelectPairedWallpaper?: (item: WallpaperItem) => void;
+  onAdaptForDevice?: (targetDeviceId: string) => Promise<unknown> | void;
   onUpdateFocalPoint: (focalX: number, focalY: number) => void;
   onUpdatePostProcess: (next: PostProcessSettings) => void;
   onToggleSafeZone: () => void;
@@ -82,6 +90,8 @@ interface PreviewStageProps {
   onOpenShare: () => void;
   onSaveRecipe?: () => void;
   onNotify?: (message: string) => void;
+  uploadedPhoto?: UploadedPhotoReference | null;
+  onClearUploadedPhoto?: () => void;
 }
 
 function SafeZoneGridOverlay({
@@ -345,6 +355,10 @@ export function PreviewStage({
   targetHeight,
   postProcess,
   isGenerating,
+  generatingStatus = null,
+  linkedPairItems = [],
+  onSelectPairedWallpaper,
+  onAdaptForDevice,
   onUpdateFocalPoint,
   onUpdatePostProcess,
   onToggleSafeZone,
@@ -357,9 +371,13 @@ export function PreviewStage({
   onOpenShare,
   onSaveRecipe,
   onNotify,
+  uploadedPhoto = null,
+  onClearUploadedPhoto,
 }: PreviewStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cropStageRef = useRef<HTMLDivElement | null>(null);
+  const compareContainerRef = useRef<HTMLDivElement | null>(null);
+  const isDraggingSplitRef = useRef<boolean>(false);
   const dragOriginRef = useRef<{
     pointerId: number;
     clientX: number;
@@ -367,6 +385,38 @@ export function PreviewStage({
     focalX: number;
     focalY: number;
   } | null>(null);
+
+  const [compareOpen, setCompareOpen] = useState<boolean>(false);
+  const [compareSplitPercent, setCompareSplitPercent] = useState<number>(50);
+
+  const comparisonPhotoUrl = wallpaper.sourcePhotoUrl || uploadedPhoto?.dataUrl;
+  const comparisonPhotoName =
+    wallpaper.sourcePhotoName || uploadedPhoto?.name || "Original Photo";
+
+  function handleSplitPointerDown(e: React.PointerEvent) {
+    e.preventDefault();
+    isDraggingSplitRef.current = true;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function handleSplitPointerMove(e: React.PointerEvent) {
+    if (!isDraggingSplitRef.current || !compareContainerRef.current) return;
+    const rect = compareContainerRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const pct = Math.max(0, Math.min(100, Math.round((x / rect.width) * 100)));
+    setCompareSplitPercent(pct);
+  }
+
+  function handleSplitPointerUp(e: React.PointerEvent) {
+    if (isDraggingSplitRef.current) {
+      isDraggingSplitRef.current = false;
+      try {
+        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch {
+        // pointer capture fallback
+      }
+    }
+  }
 
   const [renderError, setRenderError] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
@@ -412,6 +462,33 @@ export function PreviewStage({
   useEffect(() => {
     setMockupPlatformOverride(null);
   }, [deviceCategory, isPortrait]);
+
+  const currentIsMobileLike = deviceCategory === "android" || (deviceCategory === "custom" && isPortrait);
+  const companionDefaultTarget = currentIsMobileLike
+    ? {
+        deviceId: "win-1440p",
+        label: "Desktop",
+        fullLabel: "Windows Desktop",
+        dims: "2560×1440",
+      }
+    : {
+        deviceId: "android-20-9",
+        label: "Phone",
+        fullLabel: "Android Phone",
+        dims: "1080×2400",
+      };
+
+  const existingOppositeCompanion = useMemo(() => {
+    if (linkedPairItems.length <= 1) return null;
+    return (
+      linkedPairItems.find((item) => {
+        if (item.id === wallpaper.id) return false;
+        const itemIsMobile =
+          item.deviceCategory === "android" || item.targetHeight > item.targetWidth;
+        return itemIsMobile !== currentIsMobileLike;
+      }) ?? null
+    );
+  }, [linkedPairItems, wallpaper.id, currentIsMobileLike]);
 
   const aspectRatioCss = `${targetWidth} / ${targetHeight}`;
   const targetAspectLabel = useMemo(
@@ -1076,15 +1153,78 @@ export function PreviewStage({
               />
             )}
 
+            {/* Interactive Before & After Photo Comparison Split Overlay */}
+            {compareOpen && comparisonPhotoUrl && (
+              <div
+                ref={compareContainerRef}
+                onPointerMove={handleSplitPointerMove}
+                onPointerUp={handleSplitPointerUp}
+                className="absolute inset-0 select-none overflow-hidden touch-none z-15"
+              >
+                {/* Left Side: Original Photo clipped to compareSplitPercent */}
+                <div
+                  style={{
+                    clipPath: `polygon(0 0, ${compareSplitPercent}% 0, ${compareSplitPercent}% 100%, 0 100%)`,
+                  }}
+                  className="absolute inset-0 z-10 overflow-hidden pointer-events-none"
+                >
+                  <img
+                    src={comparisonPhotoUrl}
+                    alt={comparisonPhotoName}
+                    className="h-full w-full object-cover"
+                  />
+                  {compareSplitPercent > 14 && (
+                    <span className="absolute top-3 left-3 z-20 rounded-md bg-slate-950/80 px-2.5 py-1 text-[11px] font-semibold text-white/95 backdrop-blur-sm shadow-sm">
+                      Original Photo
+                    </span>
+                  )}
+                </div>
+
+                {/* Right Side Label for Painterly Restyle */}
+                {compareSplitPercent < 86 && (
+                  <span className="absolute top-3 right-12 z-10 pointer-events-none rounded-md bg-slate-950/80 px-2.5 py-1 text-[11px] font-semibold text-amber-300 backdrop-blur-sm shadow-sm">
+                    {wallpaper.stylePreset} Restyle
+                  </span>
+                )}
+
+                {/* Draggable Divider Line & Handle */}
+                <div
+                  style={{ left: `${compareSplitPercent}%` }}
+                  onPointerDown={handleSplitPointerDown}
+                  className="absolute inset-y-0 -translate-x-1/2 z-30 flex items-center justify-center cursor-ew-resize w-8 group touch-none"
+                  role="slider"
+                  aria-label="Before and after split comparison slider"
+                  aria-valuenow={compareSplitPercent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowLeft") {
+                      e.preventDefault();
+                      setCompareSplitPercent((p) => Math.max(0, p - 5));
+                    } else if (e.key === "ArrowRight") {
+                      e.preventDefault();
+                      setCompareSplitPercent((p) => Math.min(100, p + 5));
+                    }
+                  }}
+                >
+                  <div className="h-full w-0.5 bg-amber-400 shadow-[0_0_8px_rgba(0,0,0,0.8)]" />
+                  <div className="absolute top-1/2 -translate-y-1/2 flex h-8 w-8 items-center justify-center rounded-full bg-slate-950/90 text-amber-300 border border-amber-400/80 shadow-xl backdrop-blur-sm group-hover:scale-110 transition-transform">
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Loading overlay during active AI generation */}
             {isGenerating && (
               <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#071029]/75 backdrop-blur-sm text-center px-6">
                 <div className="h-10 w-10 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
                 <p className="mt-4 font-display text-lg font-semibold text-amber-100">
-                  Painting your sky...
+                  {generatingStatus ? "Adapting your artwork..." : "Painting your sky..."}
                 </p>
                 <p className="mt-1 text-xs text-blue-200/85">
-                  Composing brushwork, lighting, and exact device framing
+                  {generatingStatus || "Composing brushwork, lighting, and exact device framing"}
                 </p>
               </div>
             )}
@@ -1098,6 +1238,66 @@ export function PreviewStage({
             >
               <Maximize2 className="h-4 w-4" />
             </button>
+          </div>
+        )}
+
+        {/* Quick Before/After Split Presets Bar */}
+        {compareOpen && comparisonPhotoUrl && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-800/25 dark:border-amber-400/35 bg-blue-50/70 dark:bg-[#081028] px-3.5 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-slate-800 dark:text-amber-100">
+                Comparing with {comparisonPhotoName}
+              </span>
+              <span className="text-slate-500 dark:text-blue-200/70 font-mono-spec">
+                ({compareSplitPercent}% split)
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCompareSplitPercent(0)}
+                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  compareSplitPercent === 0
+                    ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                }`}
+              >
+                100% Photo
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompareSplitPercent(50)}
+                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  compareSplitPercent === 50
+                    ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                }`}
+              >
+                50 / 50 Split
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompareSplitPercent(100)}
+                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  compareSplitPercent === 100
+                    ? "bg-blue-900 dark:bg-amber-400 text-white dark:text-[#071029]"
+                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                }`}
+              >
+                100% Wallpaper
+              </button>
+              <span aria-hidden="true" className="text-slate-300 dark:text-blue-300/30">
+                ·
+              </span>
+              <button
+                type="button"
+                onClick={() => setCompareOpen(false)}
+                className="font-semibold text-slate-500 dark:text-blue-200/70 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -1199,10 +1399,84 @@ export function PreviewStage({
                   <span>Watermark {postProcess.watermarkOpacity}%</span>
                 </>
               )}
+              {wallpaper.isPhotoRestyle && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                    <Camera className="h-3 w-3" />
+                    <span>
+                      Photo Restyled
+                      {wallpaper.sourcePhotoName ? ` (${wallpaper.sourcePhotoName})` : ""}
+                    </span>
+                  </span>
+                </>
+              )}
+              {linkedPairItems.length > 1 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-blue-800 dark:text-amber-300">
+                    <Link2 className="h-3 w-3" />
+                    <span>Linked Set ({linkedPairItems.length})</span>
+                  </span>
+                </>
+              )}
+              {existingOppositeCompanion && onSelectPairedWallpaper ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onSelectPairedWallpaper(existingOppositeCompanion)}
+                    className="font-semibold text-blue-800 dark:text-amber-300 hover:underline cursor-pointer"
+                  >
+                    Switch to {companionDefaultTarget.label}
+                  </button>
+                </>
+              ) : (
+                onAdaptForDevice && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => void onAdaptForDevice(companionDefaultTarget.deviceId)}
+                      title={`AI recompose this artwork into a matching ${companionDefaultTarget.fullLabel} wallpaper`}
+                      className="font-semibold text-blue-800 dark:text-amber-300 hover:underline disabled:opacity-50 cursor-pointer"
+                    >
+                      Adapt for {companionDefaultTarget.label} ({companionDefaultTarget.dims})
+                    </button>
+                  </>
+                )
+              )}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {comparisonPhotoUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCompareOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setCropOverlay(false);
+                      setOsMockupOpen(false);
+                    }
+                    return next;
+                  });
+                }}
+                aria-pressed={compareOpen}
+                title="Compare painterly wallpaper with original reference photo"
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                  compareOpen
+                    ? "border-blue-800 dark:border-amber-400 bg-blue-50 dark:bg-[#172a61] text-blue-950 dark:text-amber-200"
+                    : "border-slate-200 dark:border-blue-300/20 bg-white dark:bg-[#111f48] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#17295e]"
+                }`}
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                <span>Before / After</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -1231,6 +1505,7 @@ export function PreviewStage({
             {(() => {
               const activeOverlayCount =
                 (osMockupOpen ? 1 : 0) +
+                (compareOpen ? 1 : 0) +
                 (animatedPreview ? 1 : 0) +
                 (postProcess.showSafeZoneOverlay ? 1 : 0) +
                 (aspectOverlayOpen ? 1 : 0) +
@@ -1254,6 +1529,26 @@ export function PreviewStage({
                       </p>
                       {(
                         [
+                          ...(comparisonPhotoUrl
+                            ? [
+                                {
+                                  id: "compare",
+                                  label: "Before / After Split",
+                                  desc: `Compare with ${comparisonPhotoName}`,
+                                  active: compareOpen,
+                                  Icon: ArrowLeftRight,
+                                  onClick: () =>
+                                    setCompareOpen((prev) => {
+                                      const next = !prev;
+                                      if (next) {
+                                        setCropOverlay(false);
+                                        setOsMockupOpen(false);
+                                      }
+                                      return next;
+                                    }),
+                                },
+                              ]
+                            : []),
                           {
                             id: "mockup",
                             label: "OS Mockup",
@@ -1436,6 +1731,46 @@ export function PreviewStage({
                     <span>Share to Social</span>
                   </button>
 
+                  {onAdaptForDevice && (
+                    <>
+                      <div className="my-1 border-t border-slate-200/80 dark:border-blue-300/12" />
+                      <p className="px-2.5 pt-0.5 pb-1 text-[11px] font-medium text-slate-500 dark:text-blue-200/65">
+                        AI Recompose Pair
+                      </p>
+                      {(currentIsMobileLike
+                        ? [
+                            { id: "win-1440p", label: "Windows QHD", dims: "2560×1440", Icon: Monitor },
+                            { id: "win-4k", label: "Windows 4K", dims: "3840×2160", Icon: Monitor },
+                            { id: "win-ultrawide", label: "Ultrawide 21:9", dims: "3440×1440", Icon: Monitor },
+                          ]
+                        : [
+                            { id: "android-20-9", label: "Android Phone", dims: "1080×2400", Icon: Smartphone },
+                            { id: "android-qhd", label: "Android QHD+", dims: "1440×3120", Icon: Smartphone },
+                          ]
+                      ).map(({ id, label, dims, Icon }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="menuitem"
+                          disabled={isGenerating}
+                          onClick={() => {
+                            close();
+                            void onAdaptForDevice(id);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#132351] disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Icon className="h-3.5 w-3.5 text-blue-700 dark:text-amber-400" />
+                            <span>{label}</span>
+                          </span>
+                          <span className="font-mono-spec text-[10px] font-normal text-slate-500 dark:text-blue-200/65">
+                            {dims}
+                          </span>
+                        </button>
+                      ))}
+                    </>
+                  )}
+
                   {onSaveRecipe && (
                     <>
                       <div className="my-1 border-t border-slate-200/80 dark:border-blue-300/12" />
@@ -1458,6 +1793,81 @@ export function PreviewStage({
             </DropdownMenu>
           </div>
         </div>
+
+        {/* Linked Desktop + Phone Companion Set Switcher */}
+        {linkedPairItems.length > 1 && onSelectPairedWallpaper && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-blue-300/15 bg-slate-50 dark:bg-[#09122e] px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-amber-100 mr-1">
+                <Link2 className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                <span>Linked Set</span>
+              </span>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {linkedPairItems.map((pairItem) => {
+                  const isCurrent = pairItem.id === wallpaper.id;
+                  const pairPortrait =
+                    pairItem.deviceCategory === "android" ||
+                    pairItem.targetHeight > pairItem.targetWidth;
+                  const kindLabel =
+                    pairItem.deviceCategory === "android"
+                      ? "Phone"
+                      : pairItem.targetWidth / Math.max(1, pairItem.targetHeight) > 2.0
+                        ? "Ultrawide"
+                        : pairPortrait
+                          ? "Portrait"
+                          : "Desktop";
+
+                  return (
+                    <button
+                      key={pairItem.id}
+                      type="button"
+                      onClick={() => onSelectPairedWallpaper(pairItem)}
+                      aria-current={isCurrent ? "true" : undefined}
+                      title={`${pairItem.title} (${pairItem.targetWidth}×${pairItem.targetHeight})`}
+                      className={`inline-flex items-center gap-2 rounded-lg border px-2 py-1 text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                        isCurrent
+                          ? "border-blue-800 dark:border-amber-400 bg-white dark:bg-[#172a61] text-blue-950 dark:text-amber-200 shadow-sm"
+                          : "border-slate-200 dark:border-blue-300/15 bg-white/70 dark:bg-[#0c1738] text-slate-700 dark:text-slate-200 hover:border-blue-400 dark:hover:border-amber-400/50"
+                      }`}
+                    >
+                      <img
+                        src={pairItem.imageUrl}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className={`rounded object-cover shrink-0 bg-slate-900 ${
+                          pairPortrait ? "h-6 w-3.5" : "h-5 w-8"
+                        }`}
+                      />
+                      <span className="flex flex-col leading-tight">
+                        <span className="text-[11px] font-semibold">{kindLabel}</span>
+                        <span className="font-mono-spec text-[10px] opacity-75">
+                          {pairItem.targetWidth}×{pairItem.targetHeight}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {onAdaptForDevice && !existingOppositeCompanion && (
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => void onAdaptForDevice(companionDefaultTarget.deviceId)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-amber-400/35 bg-white dark:bg-[#13224f] px-2.5 py-1.5 text-[11px] font-semibold text-blue-900 dark:text-amber-200 hover:bg-blue-50 dark:hover:bg-[#172a61] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {currentIsMobileLike ? (
+                  <Monitor className="h-3.5 w-3.5" />
+                ) : (
+                  <Smartphone className="h-3.5 w-3.5" />
+                )}
+                <span>Add {companionDefaultTarget.label} Pair</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Interactive OS Mockup Controls Bar */}
         {osMockupOpen && !cropOverlay && (

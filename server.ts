@@ -196,6 +196,12 @@ async function startServer() {
 
     const variationNote =
       typeof req.body?.variationNote === "string" ? req.body.variationNote.slice(0, 240) : undefined;
+    const recomposeForDevice = Boolean(req.body?.recomposeForDevice);
+    const restyleFromPhoto = Boolean(req.body?.restyleFromPhoto);
+    const photoFilename =
+      typeof req.body?.photoFilename === "string" ? req.body.photoFilename.trim().slice(0, 100) : undefined;
+    const sourceTitle =
+      typeof req.body?.sourceTitle === "string" ? req.body.sourceTitle.trim().slice(0, 80) : undefined;
 
     try {
       const inspiration = blendInspiration ? await getDailyInspiration() : null;
@@ -213,6 +219,10 @@ async function startServer() {
         referenceImageBase64,
         referenceMimeType,
         variationNote,
+        recomposeForDevice,
+        sourceTitle,
+        restyleFromPhoto,
+        photoFilename,
       });
 
       res.json({
